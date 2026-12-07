@@ -1,0 +1,46 @@
+# NeverTwice configuration example.
+# Copy outside the repo (e.g. ~/nevertwice/nevertwice.toml); relative paths resolve against this file.
+
+[runtime]
+ledger_dir = "./ledger"      # hits.jsonl, errors.log, stop-state.json
+debug = false                # true = keep the last raw payload per client/event (for contract debugging)
+
+# Workspaces: used to attribute each hit to a project in reports.
+[[workspaces]]
+name = "game-client"
+path = "~/projects/game-client"
+
+[[workspaces]]
+name = "web-minigame"
+path = "~/projects/web-minigame"
+
+[rules]
+packs = ["core-shell", "windows-powershell", "unity", "evidence"]   # built-in pack names or paths
+extra = ["./local-rules.toml"]                                      # your own rules (same schema)
+disabled = []                                                       # rule ids to switch off
+
+# Pitfall-ledger inventory (optional)
+[inventory]
+out_dir = "./reports"
+id_pattern = 'K-\d{4}-[\w-]+'
+
+[[inventory.sources]]
+project = "game-client"
+glob = "~/projects/game-client/Docs/pitfalls-*.md"
+
+# Entry-file compiler (optional)
+[compile]
+sections_dir = "./sources/sections"
+knowledge_dir = "./knowledge"          # agents must be able to read this directory
+staging_dir = "./staging"
+tiers_file = "./sources/tiers.toml"
+budget_kb = 25
+core_max_bytes = 1800
+
+[[compile.targets]]
+client = "codex"
+path = "~/.codex/AGENTS.md"
+
+[[compile.targets]]
+client = "claude-code"
+path = "~/.claude/CLAUDE.md"

@@ -1,0 +1,25 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: selftest
+        run: python ntw.py selftest
+      - name: unit tests
+        run: python -m unittest discover -s tests -v
+      - name: no personal paths
+        shell: bash
+        run: |
+          if grep -RInE '[A-Za-z]:[\\/]+(Users|C_Storage)[\\/]' --include='*.py' --include='*.toml' --include='*.md' nevertwice docs examples tests; then
+            echo "personal absolute path found"; exit 1; fi

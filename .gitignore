@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# local runtime data (never commit personal ledgers/configs)
+.nevertwice/
+ledger/
+staging/
+nevertwice.toml
+local-rules.toml
