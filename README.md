@@ -54,7 +54,7 @@ flowchart LR
 需要 Python ≥ 3.11（用到标准库 `tomllib`），无第三方依赖。
 
 ```bash
-git clone https://github.com/<you>/NeverTwice.git
+git clone https://github.com/lxt15226996276/NeverTwice.git
 cd NeverTwice
 python ntw.py selftest                       # 回放所有规则样例 + 客户端协议契约
 

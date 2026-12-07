@@ -34,7 +34,7 @@ Register each mistake class **once**, then turn it into a **machine check shared
 Python ≥ 3.11, no third-party dependencies.
 
 ```bash
-git clone https://github.com/<you>/NeverTwice.git && cd NeverTwice
+git clone https://github.com/lxt15226996276/NeverTwice.git && cd NeverTwice
 python ntw.py selftest
 cp examples/nevertwice.example.toml ~/nevertwice/nevertwice.toml
 python ntw.py check "git reset --hard HEAD~1"
