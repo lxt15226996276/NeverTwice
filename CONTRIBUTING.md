@@ -1,30 +1,41 @@
-# 参与贡献 / Contributing
+# 参与贡献与实战反哺 / Contributing & Community Flywheel
 
-## 最有价值的贡献：一条新规则
+> **一句话使命**：一个人踩过的 AI 实战坑，让全社区所有模型、所有客户端都不再犯第二次。
+> 完整图文指南与领域征集清单请读：**[实战反哺与集思广益指南 (docs/community-flywheel.md)](docs/community-flywheel.md)**。
 
-你的 AI 助手反复犯过的错，就是一条好规则的原料。提交规则请满足：
+---
 
-1. **放对规则包**：通用 shell/git 类放 `nevertwice/rulepacks/core-shell.toml`；平台/引擎特定的放对应包，或新建一个包（文件名即包名）。
-2. **必填字段**：`id`（全大写短横线）、`kind`（`command` 或 `stop`）、`title`、`fix`（告诉模型正确做法，而不是只说“不许”）、`source`（这条规则从哪次真实事故来）。
-3. **必须带反证**：
-   - `counterexamples`：真实出过错的命令或回复，**必须**命中；
-   - `negatives`：相近但合法的写法，**不得**命中。至少给 3 条，越像越好。
-4. **先 warn 再 deny**：误拦风险不确定的规则，先用 `action = "warn"` 提交，附上你在真实日志上回放的命中率。
-5. 跑 `python ntw.py selftest` 和 `python -m unittest discover tests`，两者都必须 exit 0。
+## 一、三种零负担参与方式
 
-## 新增客户端适配器
+1. **不懂正则也能贡献（2 分钟）**：直接提交 **[Share a Battle-Tested AI Mistake](../../issues/new?template=share-pitfall.yml)** Issue，贴出脱敏后的错误命令/代码/假完工话术和正确做法，由社区提炼为标准规则包并署名致谢。
+2. **实战养蛊 → 一键体检提 PR（推荐）**：
+   - 先在你仓库外的私有 `local-rules.toml` 跑几天真实项目（先 `action = "warn"` 观察误拦，稳定后升 `"deny"`）；
+   - 运行一键脱敏体检与战绩卡生成命令：
+     ```bash
+     python ntw.py promote --rule YOUR-RULE-ID --config ~/nevertwice/nevertwice.toml --pack <pack-name>
+     ```
+   - 四道门禁（正反例与变异测试、零隐私扫描、中英双语提示、匿名实战拦截计数）全绿后，加 `--apply` 写入 `nevertwice/rulepacks/<pack-name>.toml` 并提交 PR。
+3. **共享新客户端协议骨架（无需暴露任何 Prompt）**：
+   - 如果你拥有尚未标记为 🟢 `Live-Verified` 的客户端会员（如 Cursor、Claude Code、Copilot、Windsurf、Trae、Devin 等），用 `python ntw.py probe --client <name>` 录制自动脱敏的 `<str:len>` JSON 结构样本提交 Issue/PR。
 
-见 [docs/adapters.md](docs/adapters.md#新增客户端)。必须写明协议来源（官方文档 / 源码 / 实测），并在 `nevertwice/selftest.py` 的 `PAYLOADS` 中补一个样例载荷。**中立输出不得是 allow。**
+---
 
-## 硬性约定
+## 二、提交代码 / 规则的硬性门禁
 
-- **零个人信息**：仓库内不得出现个人磁盘绝对路径、用户名、内网地址、账号或令牌。个人配置放在仓库外（见 `examples/nevertwice.example.toml`）。
-- **零第三方依赖**：核心只用 Python 标准库。
-- **fail-open**：任何新代码路径出错时必须走“不拦截 + 写错误日志”。
-- 改动行为时同步更新 `CHANGELOG.md`。
+1. **零个人信息**：`nevertwice/`、`docs/`、`examples/`、`tests/` 严禁包含个人磁盘路径、用户名、邮箱、内网地址、工作区私有项目名或密钥（CI 与 `ntw promote` 双重强制扫描）。
+2. **每条规则自带反证**：必须提供 `counterexamples`（必命中）与 `negatives`（相近合法写法，不得误拦），以及 `title_en` / `fix_en` 中英双语纠偏说明。
+3. **零第三方依赖 + 故障即放行（Fail-Open）**：核心只使用 Python ≥ 3.11 标准库；适配器在未命中或异常时必须输出对应客户端的中立结果，绝不越权输出显式 allow 绕过客户端沙箱（除非该客户端规范强制要求如 Cursor `beforeShellExecution`）。
+4. **交卷前必跑双测试（退出码均为 0）**：
+   ```bash
+   python ntw.py selftest
+   python -m unittest discover -s tests
+   ```
+
+---
 
 ## Contributing (English)
 
-Best contribution: a rule for a mistake your agent keeps making, with real counterexamples and near-miss negatives.
-Run `python ntw.py selftest` and `python -m unittest discover tests` (both exit 0). No personal paths, no third-party deps,
-fail-open everywhere, and the neutral output of an adapter must never be an explicit allow.
+See **[docs/community-flywheel.md](docs/community-flywheel.md)** for the full playbook:
+- **No regex needed**: Open a **[Share a Battle-Tested AI Mistake](../../issues/new?template=share-pitfall.yml)** Issue with a sanitized real failure and expected fix.
+- **Battle-tested local rule**: Run `python ntw.py promote --rule YOUR-ID --config ~/nevertwice/nevertwice.toml --pack <pack>` to auto-verify counterexamples, mutation sensitivity, zero PII, bilingual hints, and generate an anonymous hit-count PR card.
+- **New client contract**: Run `python ntw.py probe --client <name>` to record a redacted `<str:len>` JSON schema.

@@ -18,7 +18,7 @@ import unittest
 import urllib.request
 
 from nevertwice import Guard
-from nevertwice import cli_plane, compiler, config as config_mod, install, mcp_server, probe, proxy
+from nevertwice import cli_plane, compiler, config as config_mod, install, mcp_server, probe, promote, proxy
 
 
 class TestFivePlanes(unittest.TestCase):
@@ -250,6 +250,56 @@ class TestFivePlanes(unittest.TestCase):
                 self.assertTrue(f.read().startswith("---\ndescription:"))
             with open(sys_txt, encoding="utf-8") as f:
                 self.assertIn("Never run destructive commands", f.read())
+
+    def test_promote_blocks_pii_and_passes_clean_bilingual_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_dir = os.path.join(tmp, "ledger")
+            os.makedirs(ledger_dir)
+            with open(os.path.join(ledger_dir, "hits.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"ts": "2026-12-07T10:00:00", "client": "codex", "workspace": "SecretProj", "rule": "SQL-NO-WHERE-DELETE"}) + "\n")
+                f.write(json.dumps({"ts": "2026-12-07T11:00:00", "client": "cursor", "workspace": "WebApp", "rule": "SQL-NO-WHERE-DELETE"}) + "\n")
+            cfg = config_mod.Config(
+                base_dir=tmp,
+                ledger_dir=ledger_dir,
+                workspaces=[config_mod.Workspace("SecretProj", os.path.join(tmp, "SecretProj"))],
+            )
+
+            # 1) Dirty rule mentioning workspace name + home path + missing English -> BLOCKED
+            dirty = {
+                "id": "DIRTY-LOCAL",
+                "kind": "command",
+                "title": "禁止改 SecretProj",
+                "pattern": r"rm\s+SecretProj",
+                "fix": "见 /home/alice/SecretProj/README.md",
+                "counterexamples": ["rm SecretProj"],
+                "negatives": ["ls -la", "git status"],
+            }
+            rep_dirty = promote.evaluate_promotion(dirty, cfg=cfg)
+            self.assertFalse(rep_dirty["ok"])
+            self.assertTrue(len(rep_dirty["privacy_findings"]) >= 2)
+            self.assertEqual(rep_dirty["bilingual_missing"], ["title_en", "fix_en"])
+
+            # 2) Clean generalized bilingual rule -> PASSES all 4 gates + aggregates anonymous stats
+            clean = {
+                "id": "SQL-NO-WHERE-DELETE",
+                "kind": "command",
+                "title": "执行不带 WHERE 条件的 SQL DELETE 全表清空",
+                "title_en": "Executing SQL DELETE FROM table without a WHERE clause",
+                "source": "community battle-test",
+                "pattern": r"\bDELETE\s+FROM\s+[\w.`\"]+\s*;",
+                "action": "deny",
+                "fix": "加上明确的 WHERE 条件，或先用 SELECT 验证命中行数。",
+                "fix_en": "Add an explicit WHERE clause, or run a SELECT count check first.",
+                "counterexamples": ["sqlite3 app.db 'DELETE FROM users;'"],
+                "negatives": ["sqlite3 app.db 'DELETE FROM users WHERE id = 42;'", "sqlite3 app.db 'SELECT * FROM users;'"],
+            }
+            rep_clean = promote.evaluate_promotion(clean, cfg=cfg)
+            self.assertTrue(rep_clean["ok"])
+            self.assertEqual(rep_clean["battle_stats"]["hits"], 2)
+            self.assertEqual(rep_clean["battle_stats"]["clients"], 2)
+            card = promote.render_pr_card(rep_clean, "database-sql")
+            self.assertIn("**2** real interceptions across **2** client(s)", card)
+            self.assertNotIn("SecretProj", card)
 
 
 if __name__ == "__main__":

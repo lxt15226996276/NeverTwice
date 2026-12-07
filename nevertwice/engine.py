@@ -33,8 +33,13 @@ def evaluate(rules, ev, lang="auto"):
         if ev.command:
             hits += [r for r in rules if r.kind == "command" and r.applies_to(ev.client) and r.match_command(ev.command)]
         if ev.file_path or ev.file_content:
+            eff_path = (
+                f"{ev.cwd.rstrip('/\\')}/{ev.file_path}"
+                if (ev.cwd and ev.file_path and not os.path.isabs(ev.file_path))
+                else ev.file_path
+            )
             hits += [r for r in rules if r.kind == "file_write" and r.applies_to(ev.client)
-                     and r.match_file_write(ev.file_path, ev.file_content)]
+                     and r.match_file_write(eff_path, ev.file_content)]
     elif ev.event == "Stop" and ev.final_text and not ev.continuation:
         hits = [r for r in rules if r.kind == "stop" and r.applies_to(ev.client) and r.match_stop(ev.final_text, ev.cwd)]
     if not hits:

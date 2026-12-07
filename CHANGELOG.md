@@ -22,6 +22,9 @@ Architectural expansion from a 4-client hook script into **"1 Rule Kernel × 5 E
   - Added `ntw proxy` local HTTP reverse proxy for `/v1/chat/completions` with bounded 1-shot upstream self-correction retry and zero credential logging.
 - **Plane 5 — Multi-format Compiler**:
   - `ntw compile` targets now support `format = "markdown" | "cursor-mdc" | "system-prompt"`.
+- **Community Flywheel (`ntw promote`)**:
+  - Added `ntw promote --rule <ID>` offline 4-gate promotion checker (disproof + mutation sensitivity, zero-PII & workspace-name scan, bilingual readiness, and anonymous hit-ledger PR card generator).
+  - Added `docs/community-flywheel.md`, `.github/ISSUE_TEMPLATE/share-pitfall.yml` (no-regex pitfall sharing), and `.github/PULL_REQUEST_TEMPLATE.md`.
 
 ## 0.1.0 — 2026-12-07
 

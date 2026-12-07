@@ -1,0 +1,46 @@
+name: "Share a Battle-Tested AI Mistake / 分享一个 AI 反复犯的实战坑"
+description: "No regex needed — share a recurring mistake an AI model/client made in real work so we can turn it into a shared guardrail."
+title: "[Pitfall] "
+labels: ["pitfall-contribution"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢分享实战经验！你不需要自己写正则表达式或代码——只要提供**脱敏后的真实出错样本**和**正确做法**，社区就会把它提炼成带正反例测试的共享规则包。
+        *(You don't need to write regexes — share a sanitized real example and the right fix, and we'll turn it into a tested rule.)*
+  - type: input
+    id: stack
+    attributes:
+      label: "技术栈或规则包方向 / Domain or Tech Stack"
+      description: "例如：Git / Shell / Python / Node & React / Unity / Docker / SQL / Completion Evidence"
+      placeholder: "e.g. Python / Docker / Git / Unity"
+    validations:
+      required: true
+  - type: input
+    id: model_client
+    attributes:
+      label: "触发该错误的模型与接入方式 / Model & Client (or API/CLI)"
+      placeholder: "e.g. GPT / Claude / Gemini / DeepSeek / GLM via Cursor / Codex / Cline / Aider / Raw API"
+    validations:
+      required: true
+  - type: textarea
+    id: counterexample
+    attributes:
+      label: "真实反例（脱敏后）/ Sanitized Counterexample (what the AI actually did wrong)"
+      description: "请把个人路径替换成 `src/app.py` 等通用名。贴出当时的错误命令、写入内容或空口完成话术："
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: negative_examples
+    attributes:
+      label: "相近但合法的操作（防误拦）/ Near-Miss Safe Examples (must NOT be blocked)"
+      description: "列 1~3 条长得很像、但属于正常开发操作、绝不能误拦的写法："
+      render: shell
+  - type: textarea
+    id: fix_hint
+    attributes:
+      label: "正确做法（回传给 AI 的纠偏提示）/ Expected Fix Instruction for the Agent"
+      description: "被拦下后，应该告诉模型改用什么命令或步骤？"
+    validations:
+      required: true

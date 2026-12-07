@@ -53,6 +53,18 @@ python ntw.py proxy --listen 127.0.0.1:18787 --upstream https://api.openai.com
 - **Mutation-Tested Rules**: Rules without `counterexamples` and `negatives` refuse to load; `selftest` mutates every rule's core regex to prove the examples are sensitive.
 - **Community Contract Probe (`ntw probe`)**: Records sanitized JSON schemas (`<str:len>`, zero personal data) so contributors can add golden fixtures for any client without sharing private prompts.
 
+## Community Flywheel: Battle-Test Locally, Feed Back Globally
+
+Every developer hits different recurring AI mistakes across stacks (Python, TypeScript/React, Rust, Docker, SQL, Unity, mobile/minigames). NeverTwice turns individual scars into shared immunity — see **[docs/community-flywheel.md](docs/community-flywheel.md)**:
+
+1. **Protect yourself first**: Drop new rules into your private `local-rules.toml` (`action = "warn"` -> `"deny"` after a few days of real work).
+2. **One-command sanitization & PR card (`ntw promote`)**:
+   ```bash
+   python ntw.py promote --rule YOUR-RULE-ID --config ~/nevertwice/nevertwice.toml --pack docker
+   ```
+   Runs 4 offline gates (counterexample + mutation sensitivity, zero-PII/workspace scan, bilingual `en`+`zh` hints, and anonymous hit-ledger counts) and outputs a ready-to-paste PR card.
+3. **No regex required**: Open a **[Share a Battle-Tested AI Mistake](../../issues/new?template=share-pitfall.yml)** Issue with a sanitized real failure and expected fix.
+
 ## License
 
 [MIT](LICENSE)

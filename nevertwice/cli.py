@@ -89,6 +89,14 @@ def main(argv=None):
     cp.add_argument("--config", required=True)
     cp.add_argument("--apply", action="store_true", help="build: write targets (default = dry run to staging)")
 
+    pm = sub.add_parser("promote", help="audit, sanitize-check, and promote a local rule into a shared rulepack / PR card")
+    pm.add_argument("--rule", required=True, help="rule ID in your local rules file")
+    pm.add_argument("--from", dest="from_file", help="path to local rules TOML (defaults to first [rules].extra)")
+    pm.add_argument("--pack", default="core-shell", help="target rulepack name (e.g. core-shell, file-safety, unity)")
+    pm.add_argument("--config", help="optional nevertwice.toml for workspace PII check & anonymous hit stats")
+    pm.add_argument("--allow-monolingual", action="store_true", help="allow promoting without title_en/fix_en")
+    pm.add_argument("--apply", action="store_true", help="append into nevertwice/rulepacks/<pack>.toml if all gates pass")
+
     a = ap.parse_args(argv)
     if a.cmd == "hook":
         from .engine import hook_main
@@ -147,6 +155,11 @@ def main(argv=None):
     if a.cmd == "compile":
         from . import compiler
         return compiler.run(config_mod.load(a.config), a.action, a.apply)
+    if a.cmd == "promote":
+        from . import promote
+        cfg = config_mod.load(a.config) if a.config else None
+        return promote.run(a.rule, cfg=cfg, from_file=a.from_file, pack_name=a.pack,
+                           apply=a.apply, allow_monolingual=a.allow_monolingual)
     return 2
 
 

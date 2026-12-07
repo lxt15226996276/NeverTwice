@@ -101,6 +101,21 @@ python ntw.py proxy --listen 127.0.0.1:18787 --upstream https://api.openai.com
 4. **绝不越权、故障即放行（Fail-Open）**：未命中或内部异常时严格返回对应客户端的中立输出，永不卡死会话、永不绕过客户端自有沙箱。
 5. **零个人信息与零依赖**：纯 Python 标准库实现；`ntw probe` 自动脱敏所有字符串值，只录 JSON 骨架。
 
+---
+
+## 集思广益：把你的实战踩坑反哺给全社区
+
+AI 在不同技术栈（Python、React/Next.js、Rust、Docker、SQL、Unity、微信小游戏……）下每天都在犯不同的重复错误。NeverTwice 内置了**“本地私有养蛊 → 一键脱敏反哺”**飞轮（详见 **[实战反哺与集思广益指南](docs/community-flywheel.md)**）：
+
+1. **先护自己**：把日常遇到的新坑写进你本地私有的 `local-rules.toml`（不上传 Git），跑几天实战观察 `hits.jsonl` 确认零误报。
+2. **一键脱敏体检（`ntw promote`）**：
+   ```bash
+   python ntw.py promote --rule YOUR-RULE-ID --config ~/nevertwice/nevertwice.toml --pack docker
+   ```
+   自动完成 **正反例与变异测试 + 个人路径/私有工作区零残留扫描 + 中英双语检查 + 匿名实战拦截计数卡生成**，合格后加 `--apply` 即可合入规则包提 PR。
+3. **零代码随手贡献**：不想写正则？直接填一张 2 分钟的 **[实战踩坑卡 Issue](../../issues/new?template=share-pitfall.yml)**（贴出错误样本 + 正确做法），社区帮你变成全球共享门禁！
+4. **点亮更多客户端**：用 `python ntw.py probe --client <name>` 录制自动抹除内容的 `<str:长度>` JSON 骨架，帮社区点亮更多 🟢 `Live-Verified` 客户端。
+
 ## 相关项目与许可证
 
 - 姊妹项目：[AiAgentWorkflow](https://github.com/lxt15226996276/AiAgentWorkflow)（多客户端协作开发工作流框架）。
