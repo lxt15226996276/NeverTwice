@@ -4,10 +4,12 @@
 id = "UNITY-PROCESS-CMDLINE-ECHO"
 kind = "command"
 title = "直接回显进程 CommandLine（Unity Hub 启动参数里可能带会话访问凭据）"
+title_en = "Echoing raw process CommandLine (Unity Hub launch arguments may expose session credentials)"
 source = "real incident: process listing leaked launcher access arguments into the transcript"
 pattern = '(Win32_Process|wmic\s+process|Get-Process)[^\n]*CommandLine'
 unless = '-match|Select-String|-like|\.Contains\('
 action = "warn"
 fix = "在命令内部匹配 -projectPath，只回显 PID、是否匹配、窗口状态三项，不要打印 CommandLine 原文。"
+fix_en = "Match `-projectPath` inside the command filter and project only PID, match boolean, and window status — never print raw CommandLine."
 counterexamples = ["Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Select ProcessId,CommandLine"]
 negatives = ["Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'projectPath' } | Select ProcessId", "Get-Process Unity"]

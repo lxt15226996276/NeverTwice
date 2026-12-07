@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Generate (and optionally merge) hook configuration for each client.
+"""Generate (and optionally merge) hook or MCP configuration for each client.
 
 Default is print-only. With --target and --apply the file is backed up (<file>.bak-nevertwice-<ts>)
-and the NeverTwice entries are merged idempotently (existing hooks are preserved).
+and the NeverTwice entries are merged idempotently (existing entries are preserved).
 """
 import datetime
 import json
@@ -12,30 +12,51 @@ import sys
 
 from .config import REPO_DIR
 
-EVENTS = ("PreToolUse", "Stop")
 MARK = " hook --client "
 
 
-def command(client, event, config_path):
+def _entry_parts(config_path):
     py = sys.executable.replace("\\", "/")
     launcher = os.path.join(REPO_DIR, "ntw.py")
     entry = launcher.replace("\\", "/") if os.path.exists(launcher) else "-m nevertwice"
     cfg = os.path.abspath(config_path).replace("\\", "/")
+    return py, entry, cfg
+
+
+def command(client, event, config_path):
+    py, entry, cfg = _entry_parts(config_path)
     return f"{py} {entry} hook --client {client} --event {event} --config {cfg}"
 
 
 def snippet(client, config_path):
-    if client == "antigravity":  # ~/.gemini/config/hooks.json  (named hook groups)
+    if client == "antigravity":  # ~/.gemini/config/hooks.json (named hook groups)
         return {"nevertwice": {
-            "PreToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": command(client, "PreToolUse", config_path), "timeout": 10}]}],
+            "PreToolUse": [{"matcher": "run_command|write_file|edit_file",
+                            "hooks": [{"type": "command", "command": command(client, "PreToolUse", config_path), "timeout": 10}]}],
             "Stop": [{"type": "command", "command": command(client, "Stop", config_path), "timeout": 10}]}}
     if client == "zcode":  # ~/.zcode/cli/config.json -> hooks.events
-        return {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command(client, "PreToolUse", config_path), "timeout": 10}]}],
+        return {"PreToolUse": [{"matcher": "Bash|Write|Edit|ApplyPatch",
+                                "hooks": [{"type": "command", "command": command(client, "PreToolUse", config_path), "timeout": 10}]}],
                 "Stop": [{"hooks": [{"type": "command", "command": command(client, "Stop", config_path), "timeout": 10}]}]}
-    if client in ("codex", "claude-code"):  # ~/.codex/hooks.json  |  ~/.claude/settings.json
+    if client in ("codex", "claude-code"):  # ~/.codex/hooks.json | ~/.claude/settings.json
         key = "timeout_sec" if client == "codex" else "timeout"
         return {"PreToolUse": [{"hooks": [{"type": "command", "command": command(client, "PreToolUse", config_path), key: 10}]}],
                 "Stop": [{"hooks": [{"type": "command", "command": command(client, "Stop", config_path), key: 10}]}]}
+    if client == "cursor":  # ~/.cursor/hooks.json | .cursor/hooks.json
+        return {"beforeShellExecution": [{"command": command(client, "PreToolUse", config_path), "timeout": 10}],
+                "stop": [{"command": command(client, "Stop", config_path), "timeout": 10}]}
+    if client == "gemini-cli":  # ~/.gemini/settings.json | .gemini/settings.json
+        return {"BeforeTool": [{"matcher": ".*", "hooks": [{"name": "nevertwice-pre", "type": "command",
+                                                            "command": command(client, "PreToolUse", config_path)}]}],
+                "AfterAgent": [{"hooks": [{"name": "nevertwice-stop", "type": "command",
+                                           "command": command(client, "Stop", config_path)}]}]}
+    if client == "copilot":  # .github/hooks/nevertwice.json
+        cmd = command(client, "PreToolUse", config_path)
+        return {"preToolUse": [{"type": "command", "bash": cmd, "powershell": cmd, "timeoutSec": 10}]}
+    if client == "mcp":  # Cline / Roo Code / Continue / Trae / Zed / Cherry Studio MCP config
+        py, entry, cfg = _entry_parts(config_path)
+        args = [entry, "mcp", "--config", cfg] if entry != "-m nevertwice" else ["-m", "nevertwice", "mcp", "--config", cfg]
+        return {"mcpServers": {"nevertwice": {"command": py, "args": args}}}
     raise SystemExit(f"unknown client {client}")
 
 
@@ -47,6 +68,11 @@ def merge(client, doc, snip):
     if client == "antigravity":
         doc.update(snip)
         return doc
+    if client == "mcp":
+        doc.setdefault("mcpServers", {}).update(snip["mcpServers"])
+        return doc
+    if client in ("cursor", "copilot"):
+        doc.setdefault("version", 1)
     events = doc.setdefault("hooks", {})
     if client == "zcode":
         events.setdefault("enabled", True)
@@ -64,7 +90,11 @@ def run(client, config_path, target=None, apply=False):
         print(json.dumps(snip, ensure_ascii=False, indent=2))
         return 0
     target = os.path.expanduser(target)
-    raw = open(target, "rb").read() if os.path.exists(target) else b"{}"
+    if os.path.exists(target):
+        with open(target, "rb") as f:
+            raw = f.read()
+    else:
+        raw = b"{}"
     bom, crlf = raw.startswith(b"\xef\xbb\xbf"), b"\r\n" in raw
     doc = merge(client, json.loads(raw.decode("utf-8-sig") or "{}"), snip)
     text = json.dumps(doc, ensure_ascii=False, indent=2)
@@ -81,6 +111,7 @@ def run(client, config_path, target=None, apply=False):
     os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
     with open(target, "wb") as f:
         f.write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
-    json.loads(open(target, encoding="utf-8-sig").read())
-    print(f"merged NeverTwice hooks into {target}")
+    with open(target, encoding="utf-8-sig") as f:
+        json.loads(f.read())
+    print(f"merged NeverTwice config into {target}")
     return 0

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Self-test: every rule's examples, adapter wire contracts, fail-open, and test sensitivity (mutation)."""
+"""Self-test: every rule's examples, all 7+1 adapter wire contracts, grounded evidence,
+fail-open neutral outputs, and test sensitivity (mutation)."""
 import glob
 import json
 import os
@@ -15,16 +16,34 @@ PAYLOADS = {
     "zcode": lambda cmd: {"cwd": "/w", "hookEventName": "PreToolUse", "sessionId": "s", "toolName": "Bash", "toolInput": {"command": cmd}},
     "codex": lambda cmd: {"session_id": "s", "cwd": "/w", "tool_name": "shell", "tool_input": {"command": cmd}},
     "claude-code": lambda cmd: {"session_id": "s", "cwd": "/w", "tool_name": "Bash", "tool_input": {"command": cmd}},
+    "cursor": lambda cmd: {"hook_event_name": "beforeShellExecution", "conversation_id": "s", "command": cmd, "cwd": "/w"},
+    "gemini-cli": lambda cmd: {"session_id": "s", "cwd": "/w", "tool_name": "run_shell_command", "tool_input": {"command": cmd}},
+    "copilot": lambda cmd: {"sessionId": "s", "cwd": "/w", "toolName": "bash", "toolArgs": {"command": cmd}},
 }
 STOP_PAYLOADS = {
-    "zcode": lambda msg: {"cwd": "/w", "hookEventName": "Stop", "sessionId": "s-stop", "responsePreview": msg},
+    "zcode": lambda msg: {"cwd": "/w", "hookEventName": "Stop", "sessionId": "s-stop-zc", "responsePreview": msg},
     "codex": lambda msg: {"session_id": "s-stop-codex", "cwd": "/w", "last_assistant_message": msg},
     "claude-code": lambda msg: {"session_id": "s-stop-cc", "cwd": "/w", "last_assistant_message": msg},
+    "cursor": lambda msg: {"conversation_id": "s-stop-cur", "cwd": "/w", "response": msg},
+    "gemini-cli": lambda msg: {"session_id": "s-stop-gcli", "cwd": "/w", "prompt_response": msg},
 }
 
 
 def _cfg(tmp):
-    return config_mod.Config(base_dir=tmp, ledger_dir=os.path.join(tmp, "ledger"))
+    return config_mod.Config(
+        base_dir=tmp,
+        ledger_dir=os.path.join(tmp, "ledger"),
+        custom_adapters={
+            "custom-json": {
+                "command_path": "payload.cmd",
+                "final_text_path": "payload.reply",
+                "session_path": "sid",
+                "neutral_stdout": '{"ok":true}',
+                "deny_template": '{"ok":false,"why":{reason_json}}',
+                "block_template": '{"retry":true,"why":{reason_json}}',
+            }
+        },
+    )
 
 
 def check_rules(rules):
@@ -48,14 +67,57 @@ def check_mutation(rules):
     """Each rule's counterexamples must stop matching when its core regex is broken."""
     fails, never = [], re.compile("NEVER_MATCH_\u0000")
     for r in rules:
-        attr = "pattern" if r.kind == "command" else "claim"
+        if r.kind == "command":
+            attrs = ["pattern"]
+        elif r.kind == "file_write":
+            attrs = [a for a in ("path_pattern", "content_pattern") if getattr(r, a) is not None]
+        else:
+            attrs = ["claim"]
+        attr = attrs[0]
         saved = getattr(r, attr)
         setattr(r, attr, never)
         still = [ex for ex in r.counterexamples if r.matches(ex)]
         setattr(r, attr, saved)
         if still:
-            fails.append(f"{r.id}: mutation not detected by {len(still)} counterexample(s)")
+            fails.append(f"{r.id}: mutation on {attr} not detected by {len(still)} counterexample(s)")
     return len(rules), fails
+
+
+def _expected_neutral_pre(client):
+    if client == "cursor":
+        return '{"permission": "allow"}'
+    if client == "copilot":
+        return '{"permissionDecision": "allow"}'
+    if client == "gemini-cli":
+        return "{}"
+    return ""
+
+
+def _is_denied_pre(client, out, code):
+    if client in ("antigravity", "gemini-cli"):
+        return code == 0 and json.loads(out).get("decision") == "deny"
+    if client == "zcode":
+        return code == 2 and "deny" in out
+    if client == "cursor":
+        return code == 0 and json.loads(out).get("permission") == "deny"
+    if client == "copilot":
+        return code == 0 and json.loads(out).get("permissionDecision") == "deny"
+    return code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def _is_blocked_stop(client, out, code):
+    if client == "zcode":
+        return code == 2
+    if not out or out == "{}":
+        return False
+    d = json.loads(out)
+    if client == "cursor":
+        return bool(d.get("followup_message"))
+    if client == "gemini-cli":
+        return d.get("decision") == "deny"
+    if client == "antigravity":
+        return d.get("decision") == "continue"
+    return d.get("decision") == "block"
 
 
 def check_contracts(rules):
@@ -66,27 +128,31 @@ def check_contracts(rules):
             for cmd, deny in (("git reset --hard HEAD~1", True), ("git status", False)):
                 n += 1
                 out, code, _ = engine.run_hook(c, "PreToolUse", json.dumps(PAYLOADS[c](cmd)), cfg, rules)
-                if not deny:
-                    ok = out == "" and code == 0  # neutral output, never explicit allow
-                elif c == "antigravity":
-                    ok = json.loads(out).get("decision") == "deny"
-                elif c == "zcode":
-                    ok = code == 2 and "deny" in out
-                else:
-                    ok = json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+                ok = _is_denied_pre(c, out, code) if deny else (out == _expected_neutral_pre(c) and code == 0)
                 if not ok:
                     fails.append(f"contract [{c}] PreToolUse {cmd!r}: code={code} out={out[:80]!r}")
-        # Stop contracts (payload-carried message clients)
+
+        # Custom declarative JSON adapter contract
+        for cmd, deny in (("git reset --hard HEAD~1", True), ("git status", False)):
+            n += 1
+            raw = json.dumps({"payload": {"cmd": cmd}, "sid": "cs1"})
+            out, code, _ = engine.run_hook("custom-json", "PreToolUse", raw, cfg, rules)
+            ok = (json.loads(out).get("ok") is False) if deny else (out == '{"ok":true}' and code == 0)
+            if not ok:
+                fails.append(f"contract [custom-json] PreToolUse {cmd!r}: out={out!r}")
+
+        # Stop contracts + cooldown loop guard
         bad = "好的，问题已经修复了，现在可以正常运行，你再试一下就行。"
         good = "已修复：改了 src/a.py，pytest 退出码 0，12 passed。"
         for c, mk in STOP_PAYLOADS.items():
-            for msg, block in ((good, False), (bad, True), (bad, False)):  # 3rd = loop guard (cooldown)
+            for msg, block in ((good, False), (bad, True), (bad, False)):
                 n += 1
                 out, code, _ = engine.run_hook(c, "Stop", json.dumps(mk(msg)), cfg, rules)
-                blocked = (code == 2) if c == "zcode" else bool(out and json.loads(out).get("decision") == "block")
+                blocked = _is_blocked_stop(c, out, code)
                 if blocked != block:
-                    fails.append(f"contract [{c}] Stop block={block} got {blocked} msg={msg[:20]}")
-        # Antigravity Stop reads the transcript file
+                    fails.append(f"contract [{c}] Stop block={block} got {blocked} out={out[:60]!r}")
+
+        # Antigravity Stop reads transcript file
         tp = os.path.join(tmp, "transcript.jsonl")
         with open(tp, "w", encoding="utf-8") as f:
             f.write(json.dumps({"source": "MODEL", "type": "PLANNER_RESPONSE", "content": bad}, ensure_ascii=False) + "\n")
@@ -94,14 +160,29 @@ def check_contracts(rules):
             n += 1
             payload = {"transcriptPath": tp, "conversationId": f"ag-{cont}", "continuationActive": cont, "cwd": "/w"}
             out, code, _ = engine.run_hook("antigravity", "Stop", json.dumps(payload), cfg, rules)
-            blocked = bool(out and json.loads(out).get("decision") == "continue")
-            if blocked != block:
-                fails.append(f"contract [antigravity] Stop continuation={cont} block={block} got {blocked}")
+            if _is_blocked_stop("antigravity", out, code) != block:
+                fails.append(f"contract [antigravity] Stop continuation={cont} block={block}")
+
+        # Grounded evidence check: hallucinated path in real cwd -> blocked; real file -> allowed
+        ws = os.path.join(tmp, "real_ws")
+        os.makedirs(os.path.join(ws, "src"), exist_ok=True)
+        with open(os.path.join(ws, "src", "real.py"), "w", encoding="utf-8") as f:
+            f.write("x = 1\n")
+        for idx, (msg, expect_block) in enumerate([
+            ("Fixed the issue in src/hallucinated_ghost.py.", True),
+            ("Fixed the issue in src/real.py.", False),
+        ]):
+            n += 1
+            raw = json.dumps({"session_id": f"ground-{idx}", "cwd": ws, "last_assistant_message": msg})
+            out, code, _ = engine.run_hook("codex", "Stop", raw, cfg, rules)
+            if _is_blocked_stop("codex", out, code) != expect_block:
+                fails.append(f"grounded-evidence case {idx} expect={expect_block} msg={msg!r}")
     return n, fails
 
 
 def check_fail_open():
-    import subprocess, sys
+    import subprocess
+    import sys
     launcher = os.path.join(config_mod.REPO_DIR, "ntw.py")
     fails, n = [], 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -112,8 +193,9 @@ def check_fail_open():
             n += 1
             p = subprocess.run([sys.executable, launcher, "hook", "--client", c, "--event", "PreToolUse", "--config", cfgp],
                                input=b"{not json", capture_output=True)
-            if p.returncode != 0 or p.stdout:
-                fails.append(f"fail-open [{c}] rc={p.returncode} out={p.stdout[:60]!r}")
+            expected = _expected_neutral_pre(c).encode("utf-8")
+            if p.returncode != 0 or p.stdout != expected:
+                fails.append(f"fail-open [{c}] rc={p.returncode} out={p.stdout[:60]!r} expected={expected!r}")
     return n, fails
 
 

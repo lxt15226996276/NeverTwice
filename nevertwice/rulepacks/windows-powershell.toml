@@ -5,11 +5,13 @@
 id = "PS51-CHAIN-OPERATOR"
 kind = "command"
 title = "在 Windows PowerShell 5.1 里使用 && 或 ||（5.1 不支持，命令直接解析失败）"
+title_en = "Using && or || in Windows PowerShell 5.1 (unsupported syntax; arrived in PowerShell 7)"
 source = "PowerShell 5.1 grammar; chain operators arrived in PowerShell 7"
 clients = ["antigravity"]
 pattern = '&&|\|\|'
 action = "deny"
 fix = "PowerShell 5.1 用 ; 分隔命令，并用 if ($LASTEXITCODE -eq 0) { ... } 或 if ($?) { ... } 判断上一步是否成功。"
+fix_en = "In Windows PowerShell 5.1, separate commands with `;` and check `if ($LASTEXITCODE -eq 0) { ... }` or `if ($?) { ... }`."
 counterexamples = ["cd D:\\a && git status", "npm test || echo fail"]
 negatives = ["git status; if ($LASTEXITCODE -eq 0) { echo ok }", "python -c \"print('a && b')\"", "Select-String -Pattern 'x||y' a.txt"]
 strip_quotes = true

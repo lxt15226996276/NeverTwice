@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(PKG_DIR)
 BUILTIN_PACKS = os.path.join(PKG_DIR, "rulepacks")
-DEFAULT_PACKS = ["core-shell", "evidence"]
+DEFAULT_PACKS = ["core-shell", "file-safety", "evidence"]
 
 
 def expand(path, base):
@@ -39,6 +39,8 @@ class Config:
     disabled: list = field(default_factory=list)
     compile: dict = field(default_factory=dict)
     inventory: dict = field(default_factory=dict)
+    custom_adapters: dict = field(default_factory=dict)
+    lang: str = "auto"   # "auto" | "zh" | "en"
     debug: bool = False
     source: str = ""
 
@@ -74,6 +76,9 @@ def load(path=None):
         data = tomllib.load(f)
     rt = data.get("runtime", {})
     rules = data.get("rules", {})
+    lang = str(rt.get("lang", "auto")).lower()
+    if lang not in ("auto", "zh", "en"):
+        lang = "auto"
     cfg = Config(
         base_dir=base,
         ledger_dir=expand(rt.get("ledger_dir", "./ledger"), base),
@@ -83,6 +88,8 @@ def load(path=None):
         disabled=list(rules.get("disabled", [])),
         compile=data.get("compile", {}),
         inventory=data.get("inventory", {}),
+        custom_adapters=dict(data.get("adapters", {})),
+        lang=lang,
         debug=bool(rt.get("debug", False)),
         source=path,
     )

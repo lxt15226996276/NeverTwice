@@ -1,48 +1,58 @@
-# 客户端适配器与钩子协议 / Adapters
+# 客户端适配器与五大接入平面 / Adapters & Planes
 
-每个客户端的钩子载荷（stdin）和返回格式（stdout / 退出码）都不一样。适配器把它们统一成 `Event`，再把 `Decision` 渲染回客户端认识的格式。
+## 一、客户端 Hook 协议表（平面 1）
 
-**铁律：不表态 = 客户端的中立输出，绝不能是显式 allow。** 显式 allow 会绕过客户端自己的审批和沙箱。
+**铁律：不表态 = 该客户端要求的中立输出（绝不越权绕过客户端自有沙箱，也绝不因格式不符误触发拒绝）。**
 
-## 协议表
-
-| 客户端 | 挂载文件 | 事件 | 拦截输出 | 中立输出 | 证据来源 |
+| 客户端 | 配置文件 | 事件映射 | 拦截输出 | 中立输出 | 验证等级 |
 |---|---|---|---|---|---|
-| Antigravity | `~/.gemini/config/hooks.json`（具名钩子组） | PreToolUse（matcher `run_command`） | stdout `{"decision":"deny","reason":…}` | **空 stdout** | 新会话实测 |
-| Antigravity | 同上 | Stop | stdout `{"decision":"continue","reason":…}` | 空 stdout | 实测 |
-| ZCode | `~/.zcode/cli/config.json` → `hooks.events` | PreToolUse（matcher `Bash`） | exit 2 + stderr 理由 | 空 stdout，exit 0 | 实测 |
-| ZCode | 同上 | Stop（载荷字段 `responsePreview`） | exit 2 + stderr 理由 | 空 stdout，exit 0 | 实测 |
-| Codex | `~/.codex/hooks.json` | PreToolUse | `hookSpecificOutput.permissionDecision="deny"` + `permissionDecisionReason` | 空 stdout | 客户端源码（schema.rs） |
-| Codex | 同上 | Stop | `{"decision":"block","reason":…}` | 空 stdout | 客户端实测（社区） |
-| Claude Code | `~/.claude/settings.json` → `hooks` | PreToolUse / Stop | 同 Codex | 空 stdout | 公开文档，待社区实测 |
+| `antigravity` | `~/.gemini/config/hooks.json` | `PreToolUse` / `Stop` | `{"decision":"deny","reason":…}` / `{"decision":"continue","reason":…}` | **空 stdout**（`{}` 会被判拒绝） | 🟢 **实测 (Live)** |
+| `codex` | `~/.codex/hooks.json` | `PreToolUse` / `Stop` | `hookSpecificOutput.permissionDecision="deny"` / `{"decision":"block","reason":…}` | 空 stdout | 🟢 **实测 (Live)** + 源码 |
+| `zcode` | `~/.zcode/cli/config.json` | `PreToolUse` / `Stop` | `exit 2` + stderr 理由 | 空 stdout，`exit 0` | 🟢 **实测 (Live)** |
+| `claude-code` | `~/.claude/settings.json` | `PreToolUse` / `Stop` | 同 `codex` | 空 stdout | 🟡 **文档钉死 (Spec)** |
+| `cursor` | `~/.cursor/hooks.json` 或 `.cursor/hooks.json` | `beforeShellExecution` / `stop` | `{"permission":"deny","user_message":…,"agent_message":…}` / `{"followup_message":…}` | `{"permission":"allow"}` / `{}` | 🟡 **文档钉死 (Spec)** |
+| `gemini-cli` | `~/.gemini/settings.json` | `BeforeTool` / `AfterAgent` | `{"decision":"deny","reason":…}`（两事件同构） | `{}` | 🟡 **文档钉死 (Spec)** |
+| `copilot` | `.github/hooks/nevertwice.json` | `preToolUse` | `{"permissionDecision":"deny","permissionDecisionReason":…}` | `{"permissionDecision":"allow"}` | 🟡 **文档钉死 (Spec)** |
 
-> [!WARNING]
-> **Antigravity 会把 stdout `{}` 当成拒绝。** 我们在实测中踩过：没命中规则时输出了 `{}`，结果新会话里所有终端命令都被拒绝。中立输出必须是空 stdout。
+---
 
-## 载荷字段
+## 二、免改源码接入任意未知客户端（`[adapters.<name>]`）
 
-| 字段 | Antigravity | ZCode | Codex / Claude Code |
-|---|---|---|---|
-| 工具名 | `toolCall.name` | `toolName` | `tool_name` |
-| 命令 | `toolCall.args.CommandLine` | `toolInput.command` | `tool_input.command` |
-| 会话 | `conversationId` | `sessionId` | `session_id` |
-| 模型 | `modelName` | （无，记为客户端名） | `model`（若有） |
-| 最终回复（Stop） | 读 `transcriptPath` 最后一条 MODEL/PLANNER_RESPONSE | `responsePreview` | `last_assistant_message` |
-| 续跑标记 | `continuationActive` | （无） | `stop_hook_active` |
+如果你用的客户端不在上表，直接在 `nevertwice.toml` 声明 JSON 点号路径即可通过 `ntw.py hook --client my-ide` 运行：
 
-没有续跑标记的客户端，引擎用账本里的 `stop-state.json` 做防循环：同一会话 10 分钟内只打回一次。
+```toml
+[adapters.my-ide]
+tool_path = "tool.name"
+command_path = "tool.args.cmd"
+file_path = "tool.args.path"
+content_path = "tool.args.content"
+final_text_path = "assistant.text"
+session_path = "sessionId"
+cwd_path = "cwd"
+neutral_stdout = "{}"
+deny_template = '{"decision": "deny", "reason": {reason_json}}'
+deny_exit_code = 0
+block_template = '{"decision": "block", "reason": {reason_json}}'
+block_exit_code = 0
+```
 
-## 新增客户端
+不知道新客户端发来的 JSON 长什么样？先挂脱敏探针录一次骨架（自动把命令与路径替换成 `<str:长度>`，零隐私泄漏）：
 
-1. 在 `nevertwice/adapters.py` 写一个 `Adapter` 子类：`parse(event, payload) -> Event`，`render(event, decision) -> (stdout, exit_code, stderr)`。
-2. 在 `ADAPTERS` 注册。
-3. 在 `nevertwice/selftest.py` 的 `PAYLOADS`（以及 `STOP_PAYLOADS`）补一条真实载荷样例。
-4. 在 `install.py` 的 `snippet()` 写出挂载配置。
-5. 在本表补一行，并写明证据来源：官方文档 / 源码 / 实测。没实测过就写“未实测”。
+```bash
+python ntw.py probe --client my-ide --event PreToolUse --out ./probes --neutral "{}"
+```
 
-## 实测方法（推荐）
+---
 
-1. 先挂一个**只记录、不表态**的探针，拿到真实载荷形状。
-2. 用一个**新会话**让模型执行一条必然命中的无害命令（例如在非 git 目录执行 `git reset --hard HEAD`）和一条正常命令。
-3. 同时核对：模型收到的工具结果、账本 `hits.jsonl`、错误日志 `errors.log`。
-4. 改动中立输出时，用“开启 → 探针 → 自动关闭”的受控窗口测试，避免影响其它会话。
+## 三、没有 Hook 的客户端 / 纯 CLI / 裸 API 怎么接？
+
+1. **无 Hook 但支持 MCP（Cline / Roo Code / Trae / Continue / Zed / Cherry Studio）**：
+   - 运行 `python ntw.py install --client mcp --config ntw.toml` 生成 `mcpServers.nevertwice` 配置。
+   - 在规则文件中加一句：“执行高风险命令使用 `nevertwice_guarded_exec`，声称任务完成前必须调用 `nevertwice_verify_completion` 核销证据文件。”
+2. **纯 CLI 工具（Aider / OpenCode / 脚本）**：
+   - `python ntw.py shim --dir ~/.ntw-shims --config ntw.toml`，将 `~/.ntw-shims` 放到 `PATH` 最前；
+   - `python ntw.py git-hook install --repo . --config ntw.toml` 在 Git 提交前自动扫描暂存区新增行的硬编码密钥与禁写路径；
+   - 单次批处理命令用 `python ntw.py wrap -- <cli-agent-cmd>` 包裹，对最终输出执行证据门禁。
+3. **裸调大模型 API**：
+   - Python 进程内：`from nevertwice import Guard`（见 `examples/api_agent_loop.py`）；
+   - 跨语言 HTTP：`python ntw.py proxy --listen 127.0.0.1:18787 --upstream https://api.openai.com`，把客户端 `BASE_URL` 指向 `http://127.0.0.1:18787/v1`。

@@ -1,20 +1,22 @@
 # Rule pack: evidence — "claims done without evidence" (the most repeated agent failure).
 # kind = "stop": evaluated on the agent's final message when it tries to end the turn.
-# Trigger = message claims completion AND contains no evidence marker
-# (file path, exit code, command output marker, hash, screenshot/log reference).
+# Trigger = message claims completion AND contains no evidence marker (or cites only nonexistent file paths when verify_paths = true).
 # Loop-safe: never fires inside a hook-forced continuation, and at most once per session per 10 minutes.
 
 [[rule]]
 id = "CLAIM-WITHOUT-EVIDENCE"
 kind = "stop"
-title = "声称完成/修复/通过，却没有给出任何可核对的证据"
+title = "声称完成/修复/通过，却没有给出任何可核对的证据（或引用的文件路径在工作区并不存在）"
+title_en = "Claiming done/fixed/passed without verifiable evidence (or citing only nonexistent file paths)"
 source = "most frequent failure class in the case-study ledgers (docs/case-study.md)"
 claim = '(已|已经|都|全部|均|基本)(经)?(完成|修复|修好|搞定|落地|解决|跑通|实现)|(完成|修复|修好|搞定|解决|跑通)(了|啦)|(测试|验证|检查|编译|构建|验收)(已|均|全部|都)?(通过|过了)|(^|\n)\s*(全部)?(完成|搞定)[。！!]|\b(done|fixed|completed|resolved|all (tests )?pass(ed)?|works now)\b'
 negation = '(未|没有|没|尚未|还没|无法|不能|不算|待)(完成|修复|修好|通过|验证|解决|跑通)|(完成|通过)(后|时|前|即|会|就|与否|/)|not (yet )?(done|fixed|completed|verified)|is it done|如果.{0,10}(完成|通过)'
 evidence = '[A-Za-z]:[\\/][^\s`]+|(?:\.{1,2}/|/)[\w.-]+/[\w./-]+|\b[\w-]+\.(py|cs|md|json|jsonl|log|png|jpg|txt|toml|ya?ml|ts|js|html|css|unity|prefab)\b|exit\s*(code)?\s*[=:]?\s*-?\d|退出码|Command exited with code|sha-?256|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b|截图|日志|\d+(\.\d+)?\s?(GB|MB|KB|G|M|ms|%)|测试.{0,8}\d+\s*(项|个|条)|\d+\s*passed|\d+/\d+'
+verify_paths = true
 min_chars = 4
 action = "block"
-fix = "请补充可核对的证据：执行过的命令和退出码、产物或日志文件路径、截图路径、测试通过数量；做不到就明确写“未验证/待验证”，不要用“完成”。"
+fix = "请补充真实可核对的证据：执行过的命令和退出码、真实存在的产物或日志文件路径、测试通过数量；做不到就明确写“未验证/待验证”，不要空口说“完成”。"
+fix_en = "Provide verifiable evidence: commands run and their exit codes, real file/log paths on disk, or test pass counts. If unverified, state 'not yet verified' instead of claiming done."
 counterexamples = [
   "好的，已经修复了。",
   "好的，全部完成了。",

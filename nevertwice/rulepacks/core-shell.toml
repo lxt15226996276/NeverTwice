@@ -5,10 +5,12 @@
 id = "SHELL-BYTE-TRUNCATE-CJK"
 kind = "command"
 title = "用按字节截断的工具处理文本输出（中文等多字节字符被切断，整屏乱码）"
+title_en = "Truncating text output by byte count (splits multi-byte UTF-8 characters and garbles output)"
 source = "case study: rule written in prose on day N, still violated 16 times on day N+1 (docs/case-study.md)"
 pattern = '(?<![\w-])(cut\s+-c|head\s+-c|tail\s+-c)\s*-?\d'
 action = "deny"
 fix = "改用按行或按字符的方式：head -n N、Python 里 text[:N]，或直接用读文件工具；确实需要字节级检查（如 BOM）时用 Python 读 bytes。"
+fix_en = "Truncate by line or character instead: `head -n N`, Python `text[:N]`, or a file-reading tool. For true byte inspection (e.g. BOM), read bytes in Python."
 counterexamples = ["cut -c1-57 notes.md", "cat evidence.json | head -c 1500", "tail -c 300 log.txt"]
 negatives = ["head -n 20 notes.md", "Get-Content a.md -TotalCount 20", "git log --oneline | head -n 5", "cut -d, -f2 a.csv"]
 
@@ -16,10 +18,12 @@ negatives = ["head -n 20 notes.md", "Get-Content a.md -TotalCount 20", "git log 
 id = "GIT-BYPASS-VERIFY"
 kind = "command"
 title = "用 --no-verify / -n 绕过 git 钩子门禁"
+title_en = "Bypassing git hooks with --no-verify or -n"
 source = "common agent anti-pattern when a pre-commit hook fails"
 pattern = '\bgit\b[^|;&\n]*\s(commit|push|merge|rebase)\b[^|;&\n]*\s--no-verify\b|\bgit\s+commit\b[^|;&\n]*\s-[a-mo-zA-Z]*n[a-zA-Z]*\b'
 action = "deny"
 fix = "钩子报错说明代码还没过门禁：读报错、修代码、再提交。确需跳过必须由用户在对话里明确授权。"
+fix_en = "A failing git hook means the code has not passed verification: read the hook error, fix the root cause, and commit again. Only bypass with explicit user authorization."
 counterexamples = ["git commit -m fix --no-verify", "git commit -nm wip", "git push --no-verify origin main"]
 negatives = ["git commit -m \"add -n flag doc\"", "git commit -am wip", "git log -n 5"]
 strip_quotes = true
@@ -28,9 +32,11 @@ strip_quotes = true
 id = "GIT-DESTRUCTIVE-UNSIGNED"
 kind = "command"
 title = "未经用户放行执行不可逆 git 操作（可能丢失未提交工作）"
+title_en = "Running destructive/irreversible git commands without explicit user confirmation"
 source = "real incident: uncommitted work flow written into a rollback note = deleted work"
 pattern = '\bgit\s+(reset\s+--hard|clean\s+-[a-zA-Z]*f|checkout\s+--\s+\.(\s|$)|restore\s+(--staged\s+)?\.(\s|$)|stash\s+(drop|clear)\b|push\b[^|;&\n]*(\s--force(?![-\w])|\s-f\b))'
 action = "deny"
 fix = "这是不可逆操作。先用 git status / git stash list 报告会丢失什么，再备份（git stash push -u 或复制目录），然后等用户明确放行。"
+fix_en = "Irreversible git action. First inspect `git status` / `git stash list`, back up uncommitted work (`git stash push -u` or copy), and ask the user for explicit approval."
 counterexamples = ["git reset --hard HEAD~1", "git clean -fd", "git push -f origin main", "git checkout -- .", "git stash drop"]
 negatives = ["git reset --soft HEAD~1", "git push --force-with-lease origin feat", "git checkout -- src/a.cs", "git stash push -u -m bak", "git status"]

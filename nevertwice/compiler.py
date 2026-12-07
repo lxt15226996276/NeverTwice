@@ -1,22 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Entry-file compiler: one section library -> many agent entry files (AGENTS.md / GEMINI.md / CLAUDE.md ...).
+"""Entry-file compiler: one section library -> many agent entry files and formats.
 
-Why: hand-synced global instruction files drift apart and grow until models stop reading them.
-The compiler keeps a *section library* as the single source, inlines only the `core` tier into each
-entry file (inside managed markers), and turns the long tail (`knowledge` tier) into an index of
-one-line pointers to standalone files that agents read on demand.
-
-Workflow
-  ntw compile adopt  --config c.toml   # split existing entry files into sections (once, or to absorb new text)
-  (edit sources/tiers.toml to pin tiers; default: small = core, large = knowledge, budget-enforced)
-  ntw compile build  --config c.toml   # dry run -> staging/, prints sizes + loss check
-  ntw compile build  --config c.toml --apply   # backup + write targets (refuses if a target changed since adopt)
-  ntw compile check  --config c.toml   # drift / budget / dangling links / text outside markers
-
-Config ([compile]):
-  sections_dir = "./sources/sections"   knowledge_dir = "./knowledge"   staging_dir = "./staging"
-  budget_kb = 25    core_max_bytes = 1800    tiers_file = "./sources/tiers.toml"
-  [[compile.targets]] client = "codex"  path = "~/.codex/AGENTS.md"
+Supported target `format` values in `[[compile.targets]]`:
+  "markdown"      - default (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.clinerules`, `copilot-instructions.md`)
+  "cursor-mdc"    - Cursor `.cursor/rules/*.mdc` with YAML frontmatter (`alwaysApply: true`)
+  "system-prompt" - compact plain-text instructions ready to load into raw LLM API `system` messages
 """
 import datetime
 import hashlib
@@ -38,8 +26,18 @@ def _sha(b):
     return hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
 
 
+def _read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _read_text(path, encoding="utf-8"):
+    with io.open(path, encoding=encoding) as f:
+        return f.read()
+
+
 def slugify(title):
-    t = re.split(r"[（(]", title, 1)[0].strip() or title.strip()
+    t = re.split(r"[（(]", title, maxsplit=1)[0].strip() or title.strip()
     t = re.sub(r"[`*_\[\]<>:：|/\\?\"']", "", t)
     t = re.sub(r"\s+", "-", t).strip("-").lower()
     return t[:60] or "section"
@@ -61,6 +59,7 @@ def _strip_managed(text):
     """Text outside managed markers (what a human/agent appended after the last build)."""
     if BEGIN in text and END in text:
         a, rest = text.split(BEGIN, 1)
+        a = re.sub(r"\A---\n[\s\S]*?\n---\n+", "", a)
         _, b = rest.split(END, 1)
         return a + b
     return text
@@ -88,7 +87,7 @@ def read_sections(dirp):
     for name in sorted(os.listdir(dirp)):
         if not name.endswith(".md"):
             continue
-        raw = io.open(os.path.join(dirp, name), encoding="utf-8").read()
+        raw = _read_text(os.path.join(dirp, name), encoding="utf-8")
         _, fm, body = raw.split("---\n", 2)
         sec = json.loads(fm)
         sec["body"] = body
@@ -108,16 +107,15 @@ def summarize(body):
 
 
 def adopt(cfg, c):
-    """Split target files into a section library. Identical sections across clients merge;
-    a section that is a superset of another client's version replaces it; true divergences stay
-    as client-specific variants and are reported."""
+    """Split target files into a section library."""
     sdir = expand(c.get("sections_dir", "./sources/sections"), cfg.base_dir)
     os.makedirs(sdir, exist_ok=True)
-    raws = {expand(t["path"], cfg.base_dir): open(expand(t["path"], cfg.base_dir), "rb").read() for t in c["targets"]}
+    adopt_targets = [t for t in c["targets"] if t.get("format", "markdown") == "markdown" and os.path.exists(expand(t["path"], cfg.base_dir))]
+    raws = {expand(t["path"], cfg.base_dir): _read_bytes(expand(t["path"], cfg.base_dir)) for t in adopt_targets}
     if any(BEGIN in r.decode("utf-8-sig") for r in raws.values()):
-        return absorb(cfg, c, sdir, raws)
+        return absorb(cfg, adopt_targets, sdir, raws)
     manifest, by_slug, order = {}, {}, 0
-    for t in c["targets"]:
+    for t in adopt_targets:
         path = expand(t["path"], cfg.base_dir)
         raw = raws[path]
         manifest[path] = {"client": t["client"], "sha256": _sha(raw), "bytes": len(raw)}
@@ -131,7 +129,7 @@ def adopt(cfg, c):
             by_slug.setdefault(slug, []).append({"client": t["client"], "title": title, "body": body, "origin": path})
     divergent, secs = [], []
     for slug, variants in by_slug.items():
-        groups = []  # [(body, [clients], title, origins)]
+        groups = []
         for v in sorted(variants, key=lambda v: -len(v["body"])):
             for g in groups:
                 if _norm(v["body"]) == _norm(g[0]) or _norm(v["body"]) in _norm(g[0]):
@@ -143,11 +141,11 @@ def adopt(cfg, c):
         if len(groups) > 1:
             divergent.append(slug)
         all_clients = sorted({v["client"] for v in variants})
-        for gi, (body, clients, title, origins) in enumerate(groups):
+        for body, clients, title, origins in groups:
             order += 10
             sid = slug if len(groups) == 1 else f"{slug}--{'-'.join(sorted(clients))}"
             secs.append({"id": sid, "title": title or "(preamble)", "tier": "auto",
-                         "clients": [] if (len(groups) == 1 and len(all_clients) == len(c["targets"])) else sorted(clients),
+                         "clients": [] if (len(groups) == 1 and len(all_clients) == len(adopt_targets)) else sorted(clients),
                          "summary": summarize(body), "order": order, "origin": sorted(set(origins)), "body": body})
     for name in os.listdir(sdir):
         if name.endswith(".md"):
@@ -155,8 +153,9 @@ def adopt(cfg, c):
     for s in secs:
         write_section(sdir, s)
     mpath = os.path.join(os.path.dirname(sdir), "adopt-manifest.json")
-    json.dump({"adopted_at": datetime.datetime.now().isoformat(timespec="seconds"), "targets": manifest,
-               "sections": len(secs), "divergent": divergent}, io.open(mpath, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    with io.open(mpath, "w", encoding="utf-8") as mf:
+        json.dump({"adopted_at": datetime.datetime.now().isoformat(timespec="seconds"), "targets": manifest,
+                   "sections": len(secs), "divergent": divergent}, mf, ensure_ascii=False, indent=1)
     print(f"adopted {len(secs)} sections from {len(manifest)} files -> {sdir}")
     print(f"divergent (kept as client variants, review them): {len(divergent)}")
     for d in divergent:
@@ -164,14 +163,13 @@ def adopt(cfg, c):
     return 0
 
 
-# ---------------------------------------------------------------- absorb (after first build)
-def absorb(cfg, c, sdir, raws):
+def absorb(cfg, adopt_targets, sdir, raws):
     """Targets already have managed blocks: add text written *outside* the markers as new sections."""
     secs = read_sections(sdir)
     order = max((s["order"] for s in secs), default=0)
     added = 0
     stamp = datetime.date.today().strftime("%Y%m%d")
-    for t in c["targets"]:
+    for t in adopt_targets:
         path = expand(t["path"], cfg.base_dir)
         outside = _strip_managed(raws[path].decode("utf-8-sig")).strip()
         if not outside or _absorbed(outside, secs):
@@ -208,7 +206,25 @@ def resolve_tiers(secs, c, base):
     return secs
 
 
-def render_target(secs, client, kdir_for_links, budget):
+def _wrap_format(fmt, body, target_spec):
+    if fmt == "cursor-mdc":
+        desc = target_spec.get("description", "NeverTwice managed agent rules")
+        globs = target_spec.get("globs", "")
+        always = "true" if target_spec.get("always_apply", True) else "false"
+        fm_lines = ["---", f"description: {desc}"]
+        if globs:
+            fm_lines.append(f"globs: {globs}")
+        fm_lines += [f"alwaysApply: {always}", "---", ""]
+        return "\n".join(fm_lines) + body
+    if fmt == "system-prompt":
+        # Strip HTML comments to save raw API prompt tokens while keeping markers identifiable
+        lines = [ln for ln in body.splitlines() if not (ln.strip().startswith("<!--") and ln.strip().endswith("-->"))]
+        return f"{BEGIN}\n" + "\n".join(lines).strip() + f"\n{END}\n"
+    return body
+
+
+def render_target(secs, client, kdir_for_links, budget, fmt="markdown", target_spec=None):
+    target_spec = target_spec or {}
     mine = [s for s in secs if not s["clients"] or client in s["clients"]]
     core = [s for s in mine if s["tier"] == "core"]
     know = [s for s in mine if s["tier"] == "knowledge"]
@@ -222,15 +238,14 @@ def render_target(secs, client, kdir_for_links, budget):
                       "| 主题 | 何时读 / 要点 | 文件 |", "|---|---|---|"]
             for s in know_list:
                 summ = s["summary"][:40].replace("|", "/")
-                short = re.split(r"[（(]", s["title"], 1)[0].strip() or s["title"]
+                short = re.split(r"[（(]", s["title"], maxsplit=1)[0].strip() or s["title"]
                 parts.append(f"| {short[:30].replace('|', '/')} | {summ} | `{s['id']}.md` |")
             parts.append("")
         parts.append(END)
-        return "\n".join(parts) + "\n"
+        return _wrap_format(fmt, "\n".join(parts) + "\n", target_spec)
 
     text = assemble(core, know)
     demoted = []
-    # enforce budget: demote largest non-pinned core sections to knowledge
     while len(text.encode("utf-8")) > budget and core:
         pinned = [s for s in core if s.get("_pinned")]
         cand = sorted([s for s in core if s not in pinned], key=lambda s: -len(s["body"]))
@@ -258,37 +273,40 @@ def build(cfg, c, apply=False):
     for s in secs:
         s["_pinned"] = s["id"] in pinned_core
     mpath = os.path.join(os.path.dirname(sdir), "adopt-manifest.json")
-    manifest = json.load(io.open(mpath, encoding="utf-8"))["targets"] if os.path.exists(mpath) else {}
+    if os.path.exists(mpath):
+        with io.open(mpath, encoding="utf-8") as mf:
+            manifest = json.load(mf)["targets"]
+    else:
+        manifest = {}
     out_root = kdir if apply else os.path.join(stage, "knowledge")
     os.makedirs(out_root, exist_ok=True)
     link_dir = kdir.replace("\\", "/")
     results, emitted_knowledge = [], set()
     for t in c["targets"]:
         path = expand(t["path"], cfg.base_dir)
-        text, core, know, demoted = render_target(secs, t["client"], link_dir, budget)
+        fmt = t.get("format", "markdown")
+        text, core, know, demoted = render_target(secs, t["client"], link_dir, budget, fmt=fmt, target_spec=t)
         for s in know:
             emitted_knowledge.add(s["id"])
-        existing = open(path, "rb").read() if os.path.exists(path) else b""
+        existing = _read_bytes(path) if os.path.exists(path) else b""
         prev = existing.decode("utf-8-sig") if existing else ""
         outside = _strip_managed(prev).strip() if (BEGIN in prev and END in prev) else ""
         if outside and _absorbed(outside, secs):
-            outside = ""  # already adopted into the library -> regenerate without duplicating it
+            outside = ""
         final = text + ("\n" + outside + "\n" if outside else "")
         results.append((t, path, final, core, know, demoted, existing))
-    # knowledge files (one per section, shared by all clients)
     for s in secs:
         if s["id"] in emitted_knowledge:
             with io.open(os.path.join(out_root, f"{s['id']}.md"), "w", encoding="utf-8", newline="\n") as f:
                 f.write(f"<!-- nevertwice knowledge: {s['id']} | origin: {', '.join(s['origin'])} -->\n" + s["body"])
-    # loss check: every non-dropped section body must land in a target (core) or a knowledge file
     landed = set()
-    for _, _, final, core, know, _, _ in results:
+    for _, _, _, core, know, _, _ in results:
         landed |= {s["id"] for s in core} | {s["id"] for s in know}
     lost = [s["id"] for s in secs if s["tier"] != "drop" and s["id"] not in landed]
     print(f"sections={len(secs)} knowledge_files={len(emitted_knowledge)} lost={len(lost)} budget={budget // 1024}KB")
     for t, path, final, core, know, demoted, existing in results:
         size = len(final.encode("utf-8"))
-        print(f"  [{t['client']}] {path}: {len(existing)}B -> {size}B  core={len(core)} knowledge={len(know)}"
+        print(f"  [{t['client']}:{t.get('format', 'markdown')}] {path}: {len(existing)}B -> {size}B  core={len(core)} knowledge={len(know)}"
               f"{'  OVER BUDGET' if size > budget else ''}{'  demoted=' + ','.join(demoted) if demoted else ''}")
     if lost:
         print("LOST (not emitted anywhere):", lost)
@@ -297,13 +315,14 @@ def build(cfg, c, apply=False):
         os.makedirs(stage, exist_ok=True)
         for t, path, final, *_ in results:
             sp = os.path.join(stage, f"{t['client']}-{os.path.basename(path)}")
-            io.open(sp, "w", encoding="utf-8", newline="\n").write(final)
+            with io.open(sp, "w", encoding="utf-8", newline="\n") as sf:
+                sf.write(final)
         print(f"dry run -> {stage} (add --apply to write targets)")
         return 0
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     bdir = os.path.join(os.path.dirname(sdir), "backups", stamp)
     os.makedirs(bdir, exist_ok=True)
-    for t, path, final, core, know, demoted, existing in results:  # refuse if target changed since adopt
+    for t, path, final, core, know, demoted, existing in results:
         m = manifest.get(path)
         if existing and m and _sha(existing) != m["sha256"] and BEGIN not in existing.decode("utf-8-sig"):
             print(f"REFUSED: {path} changed since adopt (sha mismatch). Re-run `ntw compile adopt` first.")
@@ -311,6 +330,7 @@ def build(cfg, c, apply=False):
     for t, path, final, core, know, demoted, existing in results:
         if existing:
             shutil.copy2(path, os.path.join(bdir, f"{t['client']}-{os.path.basename(path)}"))
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         crlf = b"\r\n" in existing
         data = final.replace("\n", "\r\n") if crlf else final
         with open(path, "wb") as f:
@@ -323,10 +343,9 @@ def check(cfg, c):
     kdir = expand(c.get("knowledge_dir", "./knowledge"), cfg.base_dir)
     budget = int(float(c.get("budget_kb", 25)) * 1024)
     bad = 0
-    blocks = {}
     for t in c["targets"]:
         path = expand(t["path"], cfg.base_dir)
-        text = io.open(path, encoding="utf-8-sig").read()
+        text = _read_text(path, encoding="utf-8-sig")
         size = len(text.encode("utf-8"))
         has = BEGIN in text and END in text
         outside = len(_strip_managed(text).strip()) if has else size
@@ -343,8 +362,6 @@ def check(cfg, c):
             state, bad = f"DANGLING {len(dangling)}", bad + 1
         print(f"  [{t['client']}] {path}: {size}B {state}; text outside markers: {outside} chars"
               f"{' (run adopt to absorb)' if has and outside else ''}")
-        if has:
-            blocks[t["client"]] = text.split(BEGIN, 1)[1].split(END, 1)[0]
     return 1 if bad else 0
 
 

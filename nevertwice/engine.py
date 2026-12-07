@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Evaluation engine + ledger.
 
-evaluate() is pure (no I/O) so it can be unit-tested; hook() wires stdin -> adapter -> engine
--> ledger -> stdout and is fail-open: any internal error yields the client's neutral output.
+evaluate() is pure (aside from optional grounded path existence checks in ev.cwd) so it can be
+embedded directly in SDKs, CLI wrappers, MCP servers, HTTP proxies, or client lifecycle hooks.
 """
 import datetime
 import hashlib
@@ -18,21 +18,49 @@ from .adapters import Decision
 STOP_COOLDOWN_SEC = 600  # never block the same session's stop twice within this window
 
 
-def evaluate(rules, ev):
+def _sample_of(ev):
+    if ev.event == "PreToolUse":
+        if ev.command:
+            return ev.command
+        if ev.file_path or ev.file_content:
+            return f"{ev.file_path}::{ev.file_content[:120]}"
+    return ev.final_text or ""
+
+
+def evaluate(rules, ev, lang="auto"):
     hits = []
-    if ev.event == "PreToolUse" and ev.command:
-        hits = [r for r in rules if r.kind == "command" and r.applies_to(ev.client) and r.match_command(ev.command)]
+    if ev.event == "PreToolUse":
+        if ev.command:
+            hits += [r for r in rules if r.kind == "command" and r.applies_to(ev.client) and r.match_command(ev.command)]
+        if ev.file_path or ev.file_content:
+            hits += [r for r in rules if r.kind == "file_write" and r.applies_to(ev.client)
+                     and r.match_file_write(ev.file_path, ev.file_content)]
     elif ev.event == "Stop" and ev.final_text and not ev.continuation:
-        hits = [r for r in rules if r.kind == "stop" and r.applies_to(ev.client) and r.match_stop(ev.final_text)]
+        hits = [r for r in rules if r.kind == "stop" and r.applies_to(ev.client) and r.match_stop(ev.final_text, ev.cwd)]
     if not hits:
         return Decision(), hits
+    sample = _sample_of(ev)
     hard = [r for r in hits if r.action in ("deny", "block")]
     soft = [r for r in hits if r not in hard]
-    reasons = [f"[NeverTwice·{'拦截' if r in hard else '提醒'} {r.id}] {r.title}。正确做法：{r.fix}" for r in hard + soft]
+    reasons = []
+    any_en = False
+    for r in hard + soft:
+        title, fix, is_en = r.localized(lang, sample)
+        any_en = any_en or is_en
+        if is_en:
+            tag = "BLOCK" if r in hard else "WARN"
+            reasons.append(f"[NeverTwice·{tag} {r.id}] {title}. Fix: {fix}")
+        else:
+            tag = "拦截" if r in hard else "提醒"
+            reasons.append(f"[NeverTwice·{tag} {r.id}] {title}。正确做法：{fix}")
+    ids = [r.id for r in hard + soft]
     if hard:
-        reasons.append("不要换写法绕过这条规则；确需执行，请先向用户说明并取得明确授权。")
-        return Decision("deny" if ev.event == "PreToolUse" else "block", reasons), hits
-    return Decision("warn", reasons), hits
+        if any_en and rules_mod.prefers_english(lang, sample):
+            reasons.append("Do not rephrase to bypass this rule; explain to the user and get explicit approval if required.")
+        else:
+            reasons.append("不要换写法绕过这条规则；确需执行，请先向用户说明并取得明确授权。")
+        return Decision("deny" if ev.event == "PreToolUse" else "block", reasons, ids), hits
+    return Decision("warn", reasons, ids), hits
 
 
 class Ledger:
@@ -47,7 +75,7 @@ class Ledger:
 
     def record(self, ev, rule, action, workspace):
         self._ensure()
-        sample = ev.command if ev.event == "PreToolUse" else ev.final_text
+        sample = _sample_of(ev)
         row = {"ts": datetime.datetime.now().isoformat(timespec="seconds"), "client": ev.client, "event": ev.event,
                "model": ev.model, "workspace": workspace, "rule": rule.id, "action": action, "session": ev.session,
                "sample_sha1": hashlib.sha1(sample.encode("utf-8")).hexdigest()[:12], "sample_head": sample[:80]}
@@ -86,9 +114,17 @@ class Ledger:
         os.replace(tmp, self.stop_state)
 
 
+def neutral_render(client, event, custom_specs=None):
+    try:
+        ad = adapters.get(client, custom_specs)
+        return ad.render(adapters.Event(client, event), Decision())
+    except Exception:
+        return "", 0, ""
+
+
 def run_hook(client, event, raw, cfg, rules=None):
-    """Pure-ish core of the hook (ledger side effects only). Returns (stdout, code, stderr)."""
-    ad = adapters.get(client)
+    """Core of the hook (ledger side effects only). Returns (stdout, code, stderr)."""
+    ad = adapters.get(client, getattr(cfg, "custom_adapters", None))
     ledger = Ledger(cfg.ledger_dir)
     evt = json.loads(raw) if raw.strip() else {}
     if getattr(cfg, "debug", False):
@@ -100,7 +136,7 @@ def run_hook(client, event, raw, cfg, rules=None):
         rules = rules_mod.load_files(cfg.pack_paths(), cfg.disabled)
     if ev.event == "Stop" and ev.session and ledger.stop_recently_blocked(ev.session):
         ev.continuation = True  # loop guard for clients without a continuation flag
-    d, hits = evaluate(rules, ev)
+    d, hits = evaluate(rules, ev, lang=getattr(cfg, "lang", "auto"))
     ws = cfg.workspace_of(ev.cwd)
     for r in hits:
         ledger.record(ev, r, d.kind if r.action in ("deny", "block") else "warn", ws)
@@ -120,10 +156,10 @@ def hook_main(client, event, config_path=None):
         cfg = config_mod.load(config_path)
         raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         out, code, err = run_hook(client, event, raw, cfg)
-    except Exception as e:  # fail-open: never break the client
+    except Exception as e:  # fail-open: return the client's neutral wire output
         if cfg is not None:
             Ledger(cfg.ledger_dir).error(f"{client} {event} {type(e).__name__}: {e}")
-        out, code, err = "", 0, ""
+        out, code, err = neutral_render(client, event, getattr(cfg, "custom_adapters", None) if cfg else None)
     if out:
         sys.stdout.write(out)
     if err:

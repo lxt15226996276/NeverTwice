@@ -2,112 +2,106 @@
 
 **简体中文** | [English](README.en.md)
 
-> 让 AI 编程助手的**每一类错误最多只犯一次**，跨工作区、跨模型、跨客户端都算数。
+> 让 AI 编程助手的**每一类错误最多只犯一次** —— 跨工作区、跨模型，不论你用的是付费 IDE 客户端、免费 MCP 插件、纯 CLI 工具，还是裸接大模型 API。
 
 ---
 
 ## 要解决的问题
 
-你同时用好几个 AI 编程客户端（Codex、Claude Code、Gemini/Antigravity、ZCode/GLM……），开了好几个工作区。
+当你同时在多个项目里用多种模型或编程工具时，纠错成本会发生乘法爆炸：
 
-- 一个模型会反复犯同一种错；
-- 换一个工作区，同一个模型再犯一遍；
-- 换一个模型，又从头犯一遍。
+- 一个模型会跨会话反复犯同一种错；
+- 换一个工作区，再犯一遍；
+- 换一个模型或客户端，又从头犯一遍（**工作区数 × 模型数 × 复发次数**）。
 
-于是你要纠正的次数是 **工作区数 × 模型数 × 复发次数**。
+只靠往 `AGENTS.md` / `CLAUDE.md` 里追加文字警告有两个死穴：
+1. **文字不等于执行**：作者实测数据中，一条“禁止用 `head -c` 截断中文输出”的规则写进全局文件后，第二天同一客户端仍违反 16 次（见 [docs/case-study.md](docs/case-study.md)）。
+2. **不同开发者的接入形态千差万别**：有人买 Claude Code / Cursor / Codex，有人用无 Hook 的 Cline / Trae，有人只跑 Aider 等 CLI，还有人直接调 DeepSeek / OpenAI API 自建 Agent。
 
-常见做法是把教训写进 `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`。但这有两个问题：
+---
 
-1. **文字不等于执行**。在作者的真实数据里，一条“禁止用 `head -c` 截断中文输出”的规则写进全局文件后，第二天同一个客户端仍然违反了 16 次（见 [docs/case-study.md](docs/case-study.md)）。
-2. **文件越写越长，模型越不读**。多份全局文件手工同步，很快就互相不一致，体积膨胀到 100 KB 以上。
+## 核心架构：1 个规则内核 × 5 个拦截平面（v0.2）
 
-## NeverTwice 怎么做
-
-把每一类错误在**一个地方登记一次**，然后尽量变成**机器拦截**，让所有客户端共用：
-
-| 组件 | 作用 |
-|---|---|
-| **规则包** `nevertwice/rulepacks/*.toml` | 每条规则 = 检测模式 + 正确做法 + **必须命中的反例** + **不得误拦的样本** |
-| **钩子引擎** `ntw hook` | 一份规则，适配多个客户端的 PreToolUse / Stop 钩子；命中就拦下，并把正确做法告诉模型 |
-| **证据门禁** `evidence` 规则包 | 模型说“完成了 / 修好了”却拿不出命令、退出码、文件路径等证据时，打回让它补证据 |
-| **入口文件编译器** `ntw compile` | 一个分节库 → 多份 `AGENTS.md`/`GEMINI.md`：常用规则内联，长尾知识变成按需读取的索引，强制体积预算 |
-| **坑清单盘点** `ntw inventory` | 把散落在各项目的“踩坑记录”整理成索引 + 错误类型 × 工作区 × 客户端矩阵 |
-| **命中账本与周报** `ntw report` | 记录每次拦截（规则 × 模型 × 工作区），提示哪些规则该从“提醒”升级为“拦截” |
+每一类错误在 TOML 规则包里**只登记一次**（支持 `command` 命令、`file_write` 写文件、`stop` 交卷证据三类规则 + 中英双语自适应提示 + **引用文件路径真实存在性核验**），同时投射到 **5 个正交拦截平面**：
 
 ```mermaid
-flowchart LR
-    R["nevertwice/rulepacks/*.toml<br/>一类错误登记一次"] --> H["ntw hook"]
-    H --> A1[Codex]
-    H --> A2[Claude Code]
-    H --> A3[Antigravity]
-    H --> A4[ZCode]
-    H --> L["ledger/hits.jsonl"]
-    L --> P["ntw report<br/>升级 / 复核建议"]
-    P -->|"漏出 ≥2 次"| R
-    S["分节库"] --> C["ntw compile"]
-    C --> E["AGENTS.md / GEMINI.md …<br/>≤ 预算"]
-    C --> K["knowledge/*.md 按需读"]
+flowchart TD
+    K["TOML 规则内核<br/>command / file_write / stop<br/>双语自适应 + 磁盘路径实核"]
+    K --> P1["平面 1 · 客户端原生 Hooks<br/>Antigravity / Codex / Claude Code / ZCode<br/>Cursor / Gemini CLI / Copilot + 自定义 JSON"]
+    K --> P2["平面 2 · 零依赖 MCP Server (ntw mcp)<br/>拯救无 Hook 客户端：Cline / Roo / Trae / Continue / Zed"]
+    K --> P3["平面 3 · CLI 包装 & Git 钩子<br/>ntw exec / shim / wrap / git-hook<br/>Aider / OpenCode / 终端脚本物理兜底"]
+    K --> P4["平面 4 · Python SDK & 本地 API 网关<br/>from nevertwice import Guard + ntw proxy<br/>直调 OpenAI / DeepSeek / OpenRouter API 自动纠偏"]
+    K --> P5["平面 5 · 多格式入口编译器 (ntw compile)<br/>AGENTS.md / .cursor/*.mdc / API system_prompt.txt"]
 ```
+
+### 不管你怎么接入 AI，都有至少两道硬门禁兜底
+
+| 你的接入方式 | 推荐使用的平面 | 一行接入命令 / 代码 |
+|---|---|---|
+| **有 Hook 的客户端**（Codex / Claude Code / Antigravity / ZCode / Cursor / Gemini CLI / Copilot） | 平面 1（`ntw hook`） | `python ntw.py install --client cursor --config ntw.toml --target ~/.cursor/hooks.json --apply` |
+| **冷门 / 自研 Hook 客户端** | 平面 1（声明式 JSON 映射）+ `ntw probe` | 在 `nevertwice.toml` 写 4 行 `[adapters.my-ide]` 字段路径，零 Python 改动接入 |
+| **无 Hook 但支持 MCP 的插件**（Cline / Roo Code / Trae / Continue / Zed / Cherry Studio） | 平面 2（`ntw mcp`） | `python ntw.py install --client mcp --config ntw.toml`（暴露受控执行与交卷证据核销 4 个工具） |
+| **纯 CLI 工具 / 脚本**（Aider / OpenCode / Goose / 自动化流水线） | 平面 3（`exec` / `shim` / `wrap` / `git-hook`） | `python ntw.py shim --dir ~/.ntw-shims` + `python ntw.py git-hook install --repo .` |
+| **只接裸 API / 自建 Agent**（Python LangGraph / Agents SDK / 自写循环） | 平面 4（Python SDK `Guard`） | `from nevertwice import Guard`（见 [examples/api_agent_loop.py](examples/api_agent_loop.py)） |
+| **其他语言直调 API**（Node / Go / Rust 调 OpenAI / DeepSeek 兼容接口） | 平面 4（`ntw proxy` 本地网关） | `python ntw.py proxy --upstream https://api.openai.com` → `OPENAI_BASE_URL=http://127.0.0.1:18787/v1` |
+
+---
 
 ## 快速开始
 
-需要 Python ≥ 3.11（用到标准库 `tomllib`），无第三方依赖。
+需要 Python ≥ 3.11，**零第三方依赖**。
 
 ```bash
 git clone https://github.com/lxt15226996276/NeverTwice.git
 cd NeverTwice
-python ntw.py selftest                       # 回放所有规则样例 + 客户端协议契约
+python ntw.py selftest                                              # 回放全部规则 × 7+1 客户端协议 + 变异测试
 
-cp examples/nevertwice.example.toml ~/nevertwice/nevertwice.toml   # 改成你的工作区
-python ntw.py check "git reset --hard HEAD~1"                       # 试一条命令
-python ntw.py check --event Stop "好的，已经修复了，你再试试。"       # 试一句“完成声明”
+# 1. 试测命令、写文件密钥检测、以及空口“完成”拦截（自动识别中英文）
+python ntw.py check "git reset --hard HEAD~1"
+python ntw.py check --file-write "src/app.py::KEY='ghp_1234567890abcdefghijklmnopqrstuvwxyzAB'"
+python ntw.py check --event Stop "Done, everything works now."
 
-# 生成某个客户端的钩子配置（默认只打印；--apply 前会自动备份）
-python ntw.py install --client codex --config ~/nevertwice/nevertwice.toml --target ~/.codex/hooks.json
-python ntw.py install --client codex --config ~/nevertwice/nevertwice.toml --target ~/.codex/hooks.json --apply
+# 2. 纯 CLI 党：拦截危险命令 / 校验 CLI Agent 收尾输出 / 安装 Git 提交前密钥门禁
+python ntw.py exec -- git status
+python ntw.py wrap -- your-cli-agent --task "fix bug"
+python ntw.py git-hook install --repo .
+
+# 3. 无 Hook 插件党：启动 stdio MCP Server
+python ntw.py mcp
+
+# 4. 纯 API 党：启动本地 OpenAI 兼容护栏代理（违规 tool_call / 空口完成自动打回上游重试 1 次）
+python ntw.py proxy --listen 127.0.0.1:18787 --upstream https://api.openai.com
 ```
 
-各客户端的挂载位置和协议细节见 [docs/adapters.md](docs/adapters.md)。
+---
 
-## 客户端支持
+## 客户端适配器验证分级（诚实标注）
 
-| 客户端 | PreToolUse 拦截 | Stop 证据门禁 | 验证状态 |
+没有买齐所有客户端会员也能保证质量：协议分为三级，并提供 `ntw probe` 脱敏录制器供社区贡献真实载荷夹具（见 [docs/adapters.md](docs/adapters.md)）：
+
+| 客户端 / 平面 | PreToolUse（命令 + 写文件） | Stop（证据 + 真实路径核验） | 验证等级 |
 |---|---|---|---|
-| Antigravity | ✅ | ✅ | 新会话实测 |
-| ZCode | ✅ | ✅（exit 2） | 新会话实测 |
-| Codex | ✅ | ✅ | 按客户端源码钉死协议，夹具测试 |
-| Claude Code | ✅ | ✅ | 按公开文档实现，欢迎社区实测 |
+| Antigravity | ✅ | ✅ | 🟢 **Live-Verified**（真机新会话实测） |
+| Codex | ✅ | ✅ | 🟢 **Live-Verified**（真机实测 + `schema.rs` 钉死） |
+| ZCode | ✅ | ✅ | 🟢 **Live-Verified**（真机新会话实测） |
+| Claude Code | ✅ | ✅ | 🟡 **Spec-Pinned**（官方文档契约 + CI 夹具回放） |
+| Cursor | ✅（`beforeShellExecution`） | ✅（`followup_message`） | 🟡 **Spec-Pinned**（官方文档契约 + CI 夹具回放） |
+| Gemini CLI | ✅（`BeforeTool`） | ✅（`AfterAgent`） | 🟡 **Spec-Pinned**（官方文档契约 + CI 夹具回放） |
+| GitHub Copilot | ✅（`preToolUse`） | — | 🟡 **Spec-Pinned**（官方文档契约 + CI 夹具回放） |
+| `[adapters.<custom>]` | ✅ | ✅ | 🔧 **Config-Driven**（4 行 TOML 自定义任意客户端） |
+| MCP / CLI / SDK / Proxy | ✅ | ✅ | 🟢 **Live-Verified**（端到端集成测试全覆盖） |
 
-新增客户端只需要写一个 adapter（约 30 行），见 [docs/adapters.md](docs/adapters.md#新增客户端)。
+---
 
-## 设计原则
+## 五条设计铁律
 
-1. **进化单位 = 门禁，不是备忘录**。同类错误第二次出现，必须变成带反例的机器检查。
-2. **每条规则自带反证**。没有 `counterexamples` 和 `negatives` 的规则加载失败；`selftest` 还会做变异测试，确认测试本身有效。
-3. **绝不越权放行**。没命中时输出客户端的“中立”结果，从不输出 allow，不绕过客户端自己的审批和沙箱。
-4. **故障即放行（fail-open）**。钩子内部出错时一律不拦，并写入错误日志，永远不会因为 NeverTwice 本身的 bug 卡死你的客户端。
-5. **证据分级，不确定就写出来**。分类统计标注“启发式（猜测级）”；没实测过的协议在文档里写明。
+1. **进化单位 = 门禁，不是备忘录**：同类错误第二次出现，升级为带正反例的机器规则。
+2. **防模型编造假证据（Grounded Evidence）**：开启 `verify_paths = true` 时，若模型空口声称“已改好 `src/foo.py`”却无退出码/测试计数，且该路径在工作区磁盘上根本不存在，直接揭穿打回。
+3. **每条规则自带反证 + 变异测试**：缺 `counterexamples` / `negatives` 直接拒绝加载；`selftest` 会故意破坏正则验证反例确实敏感。
+4. **绝不越权、故障即放行（Fail-Open）**：未命中或内部异常时严格返回对应客户端的中立输出，永不卡死会话、永不绕过客户端自有沙箱。
+5. **零个人信息与零依赖**：纯 Python 标准库实现；`ntw probe` 自动脱敏所有字符串值，只录 JSON 骨架。
 
-## 目录结构
+## 相关项目与许可证
 
-```
-nevertwice/            核心：config / rules / adapters / engine / compiler / inventory / report / install / selftest
-nevertwice/rulepacks/  内置规则包：core-shell / windows-powershell / unity / evidence
-examples/              配置样例、坑清单条目模板
-docs/                  架构、规则编写、客户端协议、编译器、案例研究、路线图
-tests/                 单元测试（python -m unittest）
-ntw.py                 免安装启动器
-```
-
-## 相关项目
-
-- [AiAgentWorkflow](https://github.com/lxt15226996276/AiAgentWorkflow)：多 AI 客户端协作开发工作流（单一规则源、交接体系、机器门禁）。NeverTwice 专注其中“错误不二犯”这一环，可以单独使用，也可以和它搭配。
-- 思路参考：[rulesync](https://github.com/dyoshikawa/rulesync)、[ruler](https://github.com/intellectronica/ruler)（规则单源同步），[lefthook](https://github.com/evilmartians/lefthook)、[ast-grep](https://github.com/ast-grep/ast-grep)（确定性门禁）。
-
-## 参与贡献
-
-最有价值的贡献是**新规则**：你的 AI 助手反复犯过的错，加上真实的反例命令。见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-## 许可证
-
-[MIT](LICENSE)
+- 姊妹项目：[AiAgentWorkflow](https://github.com/lxt15226996276/AiAgentWorkflow)（多客户端协作开发工作流框架）。
+- 许可证：[MIT](LICENSE)
