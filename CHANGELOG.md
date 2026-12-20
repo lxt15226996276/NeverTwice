@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.2 — 2026-12-21
+
+Security hardening across multi-file patches, per-line secret exemptions, `.git` path normalization, git flag handling, bytecode suppression, and best-effort ledger writes:
+
+- **Multi-file `ApplyPatch` & mixed shell+patch evaluation**: `adapters.py` and `engine.py` now extract all `Add File` / `Update File` / `Delete File` / `Move to` targets (`Event.file_paths`) and strip patch blocks rather than dropping surrounding shell commands.
+- **Per-line `SECRET-IN-SOURCE` exemptions (`unless` vs `unless_path`)**: `rules.py` evaluates `unless` only on the matched line (and `unless_path` only on terminal `.example`/`.sample`/`.template` filenames), closing whole-file `#000000` / `# EXAMPLE` / `.sample.bak` / `examples/` bypasses.
+- **`.git` internal write normalization**: Normalizes `..`, Windows trailing dots/spaces (`.git./`), and 8.3 `GIT~1` segments, and covers `config`, `hooks/`, `info/`, `modules/`, and `worktrees/`.
+- **Git & shell rule hardening**: `GIT-DESTRUCTIVE-UNSIGNED` and `GIT-BYPASS-VERIFY` handle git global flags (`-C`, `-c`, `--git-dir`, `--work-tree`), intermediate flags (`reset -q --hard`, `clean -e ... -fd`), `checkout .`, and `+refspec` force pushes; `SHELL-BYTE-TRUNCATE-CJK` also catches `--characters` and `--bytes`.
+- **Resilient hook runtime & installer**: `ntw.py` disables `.pyc` bytecode generation (`sys.dont_write_bytecode = True`), `install.py` emits `-B`, quotes spaced paths, widens ZCode `PreToolUse` matcher to `.*`, preserves co-grouped third-party hooks, `engine.py`/`sdk.py` isolate unwritable ledger errors from `deny`/`block` verdicts, and `compiler.py` backs up existing sections before `adopt` rebuilds.
+
+## 0.2.1 — 2026-12-20
+
+- Neutral stdout handling for Copilot warn-only `PreToolUse` (`W11`), raw sample redaction in `hits.jsonl` (`sample_sha1` + `sample_len` only), pre-write budget refusal in `ntw compile build` (`W06`), and in-place replacement of managed hook entries (`W12`).
+
 ## 0.2.0 — 2026-12-07
 
 Architectural expansion from a 4-client hook script into **"1 Rule Kernel × 5 Enforcement Planes"** so users without specific paid IDE subscriptions — including hookless MCP extensions, CLI-only agents, and raw API builders — get full machine enforcement:

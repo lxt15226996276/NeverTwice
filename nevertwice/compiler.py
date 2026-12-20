@@ -147,9 +147,17 @@ def adopt(cfg, c):
             secs.append({"id": sid, "title": title or "(preamble)", "tier": "auto",
                          "clients": [] if (len(groups) == 1 and len(all_clients) == len(adopt_targets)) else sorted(clients),
                          "summary": summarize(body), "order": order, "origin": sorted(set(origins)), "body": body})
-    for name in os.listdir(sdir):
-        if name.endswith(".md"):
-            os.remove(os.path.join(sdir, name))
+    existing_mds = [name for name in os.listdir(sdir) if name.endswith(".md")]
+    if existing_mds:
+        bak_dir = os.path.join(
+            os.path.dirname(sdir), "backups",
+            f"adopt-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}",
+        )
+        os.makedirs(bak_dir, exist_ok=True)
+        for name in existing_mds:
+            src_md = os.path.join(sdir, name)
+            shutil.copy2(src_md, os.path.join(bak_dir, name))
+            os.remove(src_md)
     for s in secs:
         write_section(sdir, s)
     mpath = os.path.join(os.path.dirname(sdir), "adopt-manifest.json")

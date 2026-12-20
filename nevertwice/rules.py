@@ -10,11 +10,13 @@ Every rule MUST ship `counterexamples` (must trigger) and `negatives` (must not 
 `nevertwice selftest` replays all of them. A rule without examples fails to load.
 """
 import os
+import posixpath
 import re
 import tomllib
 from dataclasses import dataclass, field
 
 QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+DOTGIT_SHORTNAME_RE = re.compile(r"^git~\d+$", re.I)
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 VALID_KINDS = {"command", "file_write", "stop"}
 VALID_ACTIONS = {
@@ -66,6 +68,7 @@ class Rule:
     path_pattern: re.Pattern = None
     content_pattern: re.Pattern = None
     unless: re.Pattern = None
+    unless_path: re.Pattern = None
     claim: re.Pattern = None
     negation: re.Pattern = None
     evidence: re.Pattern = None
@@ -91,15 +94,28 @@ class Rule:
         return not (self.unless and self.unless.search(command))
 
     def match_file_write(self, file_path="", content=""):
-        norm_path = (file_path or "").replace("\\", "/")
+        norm_path = _normalize_write_path(file_path)
         body = content or ""
         if not norm_path and not body:
             return False
         if self.path_pattern and not self.path_pattern.search(norm_path):
             return False
-        if self.content_pattern and not self.content_pattern.search(body):
+        if self.unless_path and norm_path and self.unless_path.search(norm_path):
             return False
-        if self.unless and (self.unless.search(norm_path) or self.unless.search(body)):
+        if self.content_pattern:
+            matched_unexempt = False
+            for m in self.content_pattern.finditer(body):
+                line_start = body.rfind("\n", 0, m.start()) + 1
+                line_end = body.find("\n", m.end())
+                if line_end == -1:
+                    line_end = len(body)
+                line = body[line_start:line_end]
+                if not (self.unless and self.unless.search(line)):
+                    matched_unexempt = True
+                    break
+            if not matched_unexempt:
+                return False
+        elif self.unless and norm_path and self.unless.search(norm_path):
             return False
         return bool(self.path_pattern or self.content_pattern)
 
@@ -130,6 +146,28 @@ class Rule:
             path, content = sample.split("::", 1) if "::" in sample else (sample, "")
             return self.match_file_write(path, content)
         return self.match_stop(sample)
+
+
+def _normalize_write_path(file_path):
+    raw = (file_path or "").replace("\\", "/").strip()
+    if not raw:
+        return ""
+    parts = []
+    for idx, seg in enumerate(raw.split("/")):
+        if seg in ("", ".", ".."):
+            parts.append(seg)
+            continue
+        # Preserve Windows drive letter such as "D:" on first segment
+        if idx == 0 and len(seg) == 2 and seg[1] == ":" and seg[0].isalpha():
+            parts.append(seg)
+            continue
+        cleaned = seg.rstrip(". ") or seg
+        if DOTGIT_SHORTNAME_RE.match(cleaned):
+            cleaned = ".git"
+        parts.append(cleaned)
+    joined = "/".join(parts)
+    norm = posixpath.normpath(joined)
+    return "" if norm == "." and not raw.startswith(".") else norm
 
 
 def _rx(value, flags=re.I | re.M):
@@ -170,6 +208,7 @@ def parse_rule(d, origin=""):
             r.path_pattern = _rx(d.get("path_pattern"))
             r.content_pattern = _rx(d.get("content_pattern"))
             r.unless = _rx(d.get("unless"), re.I)
+            r.unless_path = _rx(d.get("unless_path"), re.I)
         else:
             if not d.get("claim") or not d.get("evidence"):
                 raise RuleError(f"{rid}: stop rule needs claim and evidence")

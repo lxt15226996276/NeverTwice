@@ -109,6 +109,30 @@ class TestInstall(unittest.TestCase):
                 if client == "codex":
                     self.assertIn("keep-third-party", raw)
 
+    def test_cogrouped_third_party_hook_preserved_and_bytecode_flag_emitted(self):
+        snip = install.snippet("zcode", "ntw.toml")
+        self.assertEqual(snip["PreToolUse"][0]["matcher"], ".*")
+        self.assertIn(" -B ", snip["PreToolUse"][0]["hooks"][0]["command"])
+
+        cogrouped = {
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "hooks": [
+                            {"type": "command", "command": "echo co-grouped-sibling"},
+                            {"type": "command", "command": "python ntw.py hook --client codex --event PreToolUse --config old.toml"},
+                        ]
+                    }
+                ]
+            }
+        }
+        merged = install.merge("codex", cogrouped, install.snippet("codex", "new.toml"))
+        dumped = json.dumps(merged, ensure_ascii=False)
+        self.assertIn("co-grouped-sibling", dumped)
+        self.assertNotIn("old.toml", dumped)
+        self.assertIn("new.toml", dumped)
+        self.assertEqual(dumped.count(install.MARK), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,9 +23,13 @@ def _entry_parts(config_path):
     return py, entry, cfg
 
 
+def _q(token):
+    return f'"{token}"' if (" " in token and not token.startswith("-m ")) else token
+
+
 def command(client, event, config_path):
     py, entry, cfg = _entry_parts(config_path)
-    return f"{py} {entry} hook --client {client} --event {event} --config {cfg}"
+    return f"{_q(py)} -B {_q(entry)} hook --client {client} --event {event} --config {_q(cfg)}"
 
 
 def snippet(client, config_path):
@@ -35,7 +39,7 @@ def snippet(client, config_path):
                             "hooks": [{"type": "command", "command": command(client, "PreToolUse", config_path), "timeout": 10}]}],
             "Stop": [{"type": "command", "command": command(client, "Stop", config_path), "timeout": 10}]}}
     if client == "zcode":  # ~/.zcode/cli/config.json -> hooks.events
-        return {"PreToolUse": [{"matcher": "Bash|Write|Edit|ApplyPatch",
+        return {"PreToolUse": [{"matcher": ".*",
                                 "hooks": [{"type": "command", "command": command(client, "PreToolUse", config_path), "timeout": 10}]}],
                 "Stop": [{"hooks": [{"type": "command", "command": command(client, "Stop", config_path), "timeout": 10}]}]}
     if client in ("codex", "claude-code"):  # ~/.codex/hooks.json | ~/.claude/settings.json
@@ -55,13 +59,29 @@ def snippet(client, config_path):
         return {"preToolUse": [{"type": "command", "bash": cmd, "powershell": cmd, "timeoutSec": 10}]}
     if client == "mcp":  # Cline / Roo Code / Continue / Trae / Zed / Cherry Studio MCP config
         py, entry, cfg = _entry_parts(config_path)
-        args = [entry, "mcp", "--config", cfg] if entry != "-m nevertwice" else ["-m", "nevertwice", "mcp", "--config", cfg]
+        args = ["-B", entry, "mcp", "--config", cfg] if entry != "-m nevertwice" else ["-B", "-m", "nevertwice", "mcp", "--config", cfg]
         return {"mcpServers": {"nevertwice": {"command": py, "args": args}}}
     raise SystemExit(f"unknown client {client}")
 
 
 def _is_managed_group(group):
     return MARK in json.dumps(group, ensure_ascii=False)
+
+
+def _strip_managed_from_group(group):
+    if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+        rem = [
+            h for h in group["hooks"]
+            if not (isinstance(h, dict) and MARK in json.dumps(h, ensure_ascii=False))
+        ]
+        if not rem:
+            return None
+        if len(rem) == len(group["hooks"]):
+            return group
+        cloned = dict(group)
+        cloned["hooks"] = rem
+        return cloned
+    return None if _is_managed_group(group) else group
 
 
 def merge(client, doc, snip):
@@ -79,8 +99,12 @@ def merge(client, doc, snip):
         events = events.setdefault("events", {})
     for ev, groups in snip.items():
         cur = events.setdefault(ev, [])
-        # W12: Replace existing NeverTwice-managed hooks in-place while preserving third-party hooks
-        kept = [g for g in cur if not _is_managed_group(g)]
+        # W12 + v0.2.2: Replace existing NeverTwice-managed hooks in-place while preserving co-grouped third-party hooks
+        kept = []
+        for g in cur:
+            cleaned = _strip_managed_from_group(g)
+            if cleaned is not None:
+                kept.append(cleaned)
         kept.extend(groups)
         events[ev] = kept
     return doc

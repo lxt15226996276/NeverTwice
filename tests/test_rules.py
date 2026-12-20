@@ -143,6 +143,92 @@ class TestRules(unittest.TestCase):
         self.assertFalse(rule.match_stop("Not yet fixed, still investigating."))
         self.assertFalse(rule.match_stop("已完成，pytest 退出码 0，见 test_rules.py。"))
 
+    def test_secret_in_source_per_line_unless_and_unless_path(self):
+        path = os.path.join(config_mod.BUILTIN_PACKS, "file-safety.toml")
+        by_id = {r.id: r for r in rules_mod.load_files([path])}
+        sec = by_id["SECRET-IN-SOURCE"]
+        dotgit = by_id["WRITE-DOTGIT-INTERNAL"]
+        fake_key = "sk-proj-" + ("AbCdEfGh" * 5)
+
+        # Whole-file #000000 or # EXAMPLE on another line MUST NOT bypass secret detection
+        self.assertTrue(sec.match_file_write(
+            "src/theme.py",
+            f"BG = '#000000'\n# EXAMPLE section\nAPI_KEY = '{fake_key}'\n",
+        ))
+        # Non-terminal .sample.bak and examples/ directory MUST NOT bypass secret detection
+        self.assertTrue(sec.match_file_write("config.sample.bak", f"API_KEY = '{fake_key}'"))
+        self.assertTrue(sec.match_file_write("examples/example_client.py", f"API_KEY = '{fake_key}'"))
+        # Terminal .example / .sample / .template and same-line placeholder remain allowed
+        self.assertFalse(sec.match_file_write(".env.example", f"API_KEY = '{fake_key}'"))
+        self.assertFalse(sec.match_file_write("src/client.py", "API_KEY = 'sk-proj-YOUR_API_KEY_' + '" + ("x" * 20) + "'"))
+
+        # Normalized .git traversal, Windows trailing dots, and 8.3 GIT~1 shortname are caught
+        self.assertTrue(dotgit.match_file_write("a/b/../../.git./config", "[core]"))
+        self.assertTrue(dotgit.match_file_write("repo/GIT~1/hooks/pre-commit", "#!/bin/sh"))
+
+    def test_multifile_apply_patch_mixed_shell_and_unwritable_ledger(self):
+        import json
+        from nevertwice import engine
+
+        packs = [
+            os.path.join(config_mod.BUILTIN_PACKS, "core-shell.toml"),
+            os.path.join(config_mod.BUILTIN_PACKS, "file-safety.toml"),
+        ]
+        loaded = rules_mod.load_files(packs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Force ledger_dir to collide with a regular file so ledger writes raise OSError
+            blocked_ledger = os.path.join(tmp, "ledger_is_a_file")
+            with open(blocked_ledger, "w", encoding="utf-8") as f:
+                f.write("occupy")
+            cfg = config_mod.Config(base_dir=tmp, ledger_dir=blocked_ledger)
+
+            # 1) Multi-file patch: first target safe, second target .git/HEAD -> MUST DENY
+            multi_patch = (
+                "*** Begin Patch\n"
+                "*** Update File: README.md\n"
+                "@@\n"
+                "+hello\n"
+                "*** Update File: sub/../.git/HEAD\n"
+                "@@\n"
+                "+ref: refs/heads/pwn\n"
+                "*** End Patch\n"
+            )
+            raw1 = json.dumps({"session_id": "s1", "cwd": tmp, "tool_name": "ApplyPatch", "tool_input": multi_patch})
+            out1, rc1, _ = engine.run_hook("codex", "PreToolUse", raw1, cfg, loaded)
+            self.assertEqual(rc1, 0)
+            self.assertEqual(json.loads(out1)["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("WRITE-DOTGIT-INTERNAL", out1)
+
+            # 2) Mixed patch + destructive shell command -> MUST DENY even though Begin Patch is present
+            mixed_cmd = (
+                "apply_patch <<'EOF'\n"
+                "*** Begin Patch\n"
+                "*** Update File: README.md\n"
+                "@@\n"
+                "+ok\n"
+                "*** End Patch\n"
+                "EOF\n"
+                "git -C . reset -q --hard HEAD"
+            )
+            raw2 = json.dumps({"session_id": "s2", "cwd": tmp, "tool_name": "shell", "tool_input": {"command": mixed_cmd}})
+            out2, rc2, _ = engine.run_hook("codex", "PreToolUse", raw2, cfg, loaded)
+            self.assertEqual(rc2, 0)
+            self.assertEqual(json.loads(out2)["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("GIT-DESTRUCTIVE-UNSIGNED", out2)
+
+            # 3) Pure patch whose diff lines mention `git reset --hard` in docs -> MUST ALLOW
+            doc_patch = (
+                "*** Begin Patch\n"
+                "*** Update File: docs/guide.md\n"
+                "@@\n"
+                "+Never run git reset --hard without backup.\n"
+                "*** End Patch\n"
+            )
+            raw3 = json.dumps({"session_id": "s3", "cwd": tmp, "tool_name": "shell", "tool_input": {"command": doc_patch}})
+            out3, rc3, _ = engine.run_hook("codex", "PreToolUse", raw3, cfg, loaded)
+            self.assertEqual((out3, rc3), ("", 0))
+
 
 if __name__ == "__main__":
     unittest.main()

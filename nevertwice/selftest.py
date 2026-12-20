@@ -197,13 +197,35 @@ def check_fail_open():
     return n, fails
 
 
+def check_repo_hygiene():
+    win_priv = re.compile(r"[A-Za-z]:[\\/]+(?:Users|C_Storage|PersonalButler)[\\/]")
+    tok_re = re.compile(r"AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}")
+    fails, n = [], 0
+    for root, dirs, files in os.walk(config_mod.REPO_DIR):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".pytest_cache")]
+        for fn in files:
+            if not fn.endswith((".py", ".toml", ".md", ".yml")):
+                continue
+            p = os.path.join(root, fn)
+            rel = os.path.relpath(p, config_mod.REPO_DIR).replace("\\", "/")
+            n += 1
+            with open(p, encoding="utf-8", errors="replace") as f:
+                txt = f.read()
+            if win_priv.search(txt):
+                fails.append(f"hygiene personal path in {rel}")
+            if rel != "nevertwice/rulepacks/file-safety.toml" and tok_re.search(txt):
+                fails.append(f"hygiene credential token in {rel}")
+    return n, fails
+
+
 def run(cfg=None, verbose=True):
     packs = sorted(glob.glob(os.path.join(config_mod.BUILTIN_PACKS, "*.toml")))
     extra = list(cfg.extra_rule_files) if cfg else []
     rules = rules_mod.load_files(packs + extra)
     total, fails = 0, []
     for name, fn in (("rules", lambda: check_rules(rules)), ("mutation", lambda: check_mutation(rules)),
-                     ("contracts", lambda: check_contracts(rules)), ("fail-open", check_fail_open)):
+                     ("contracts", lambda: check_contracts(rules)), ("fail-open", check_fail_open),
+                     ("hygiene", check_repo_hygiene)):
         n, f = fn()
         total += n
         fails += f

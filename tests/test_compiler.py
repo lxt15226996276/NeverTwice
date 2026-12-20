@@ -265,6 +265,25 @@ class TestCompiler(unittest.TestCase):
             self.assertIn("NO MARKERS", out)
             self.assertIn("DANGLING 1", out)
 
+    def test_adopt_backs_up_existing_section_markdown_files(self):
+        import glob
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, c, codex_path, zcode_path = _make_config(tmp)
+            sdir = os.path.join(tmp, "sources", "sections")
+            os.makedirs(sdir, exist_ok=True)
+            hand_note = os.path.join(sdir, "0005-legacy-hand-note.md")
+            with open(hand_note, "w", encoding="utf-8") as f:
+                f.write("## Legacy Hand Note\n\nDo not lose me.\n")
+            with open(codex_path, "w", encoding="utf-8") as f:
+                f.write("## Fresh Rule\n\nNew body.\n")
+            with open(zcode_path, "w", encoding="utf-8") as f:
+                f.write("## Fresh Rule\n\nNew body.\n")
+
+            rc, _ = _quiet(compiler.adopt, cfg, c)
+            self.assertEqual(rc, 0)
+            baks = glob.glob(os.path.join(tmp, "sources", "backups", "adopt-*", "0005-legacy-hand-note.md"))
+            self.assertEqual(len(baks), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

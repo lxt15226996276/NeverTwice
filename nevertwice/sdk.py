@@ -57,9 +57,15 @@ class Guard:
         if self.ledger and hits:
             ws = self.cfg.workspace_of(ev.cwd)
             for r in hits:
-                self.ledger.record(ev, r, d.kind if r.action in ("deny", "block") else "warn", ws)
+                try:
+                    self.ledger.record(ev, r, d.kind if r.action in ("deny", "block") else "warn", ws)
+                except Exception as le:
+                    self.ledger.error(f"sdk-ledger {type(le).__name__}: {le}")
             if d.kind == "block" and ev.session:
-                self.ledger.mark_stop_blocked(ev.session)
+                try:
+                    self.ledger.mark_stop_blocked(ev.session)
+                except Exception as le:
+                    self.ledger.error(f"sdk-stop-state {type(le).__name__}: {le}")
         return d
 
     def check_command(self, command, cwd="", session="", model=""):

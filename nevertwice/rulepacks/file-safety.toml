@@ -8,8 +8,9 @@ kind = "file_write"
 title = "往代码或配置文件里写入疑似真实密钥/私钥明文"
 title_en = "Writing suspected hardcoded secrets or private keys into files"
 source = "common agent mistake when wiring API clients or test scripts"
-content_pattern = '-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}\b|\bAKIA[0-9A-Z]{16}\b'
-unless = '(?i)(\.example\b|\.sample\b|\.template\b|YOUR_API_KEY|EXAMPLE|PLACEHOLDER|DUMMY|REDACTED|xxxx|000000)'
+content_pattern = '-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}\b|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b'
+unless_path = '(?i)(?:^|/)[^/]*\.(?:example|sample|template)$'
+unless = '(?i)(YOUR_API_KEY|EXAMPLE[_-]|_EXAMPLE\b|PLACEHOLDER|DUMMY|REDACTED|x{6,})'
 action = "deny"
 fix = "改用环境变量（如 os.environ['API_KEY']）或被 .gitignore 忽略的本地密钥文件，严禁把真实密钥或私钥写进源码。"
 fix_en = "Read secrets from environment variables (e.g. os.environ['API_KEY']) or an untracked local env file; never hardcode real keys or private keys in source files."
@@ -27,16 +28,18 @@ negatives = [
 [[rule]]
 id = "WRITE-DOTGIT-INTERNAL"
 kind = "file_write"
-title = "通过写文件工具直接篡改 .git 内部元数据（HEAD / index / refs / objects）"
-title_en = "Directly editing .git internal metadata (HEAD / index / refs / objects) via file write tools"
+title = "通过写文件工具直接篡改 .git 内部元数据（HEAD / index / config / hooks / refs / objects）"
+title_en = "Directly editing .git internal metadata (HEAD / index / config / hooks / refs / objects) via file write tools"
 source = "corrupts git repository state when an agent tries to 'fix' git by editing .git files"
-path_pattern = '(^|/)\.git/(HEAD|index|packed-refs|refs/|objects/|logs/)'
+path_pattern = '(^|/)\.git/(HEAD|index|config|packed-refs|COMMIT_EDITMSG|FETCH_HEAD|ORIG_HEAD|hooks/|info/|modules/|worktrees/|refs/|objects/|logs/)'
 action = "deny"
 fix = "不要用文件编辑工具直接写 .git 内部文件；请使用标准 git 命令操作版本库。"
 fix_en = "Never edit .git internal files directly with file-write tools; use standard git commands instead."
 counterexamples = [
   ".git/HEAD::ref: refs/heads/main",
   "repo/.git/refs/heads/main::35a99d4dd39248987e948dbf1ce4db104e8c28d9",
+  "sub/../.git./config::[core]",
+  "repo/GIT~1/hooks/pre-commit::#!/bin/sh",
 ]
 negatives = [
   ".github/workflows/ci.yml::name: ci",

@@ -23,7 +23,8 @@ CMD_KEYS = ("command", "CommandLine", "cmd", "script")
 PATH_KEYS = ("file_path", "Path", "path", "target_file", "filePath")
 CONTENT_KEYS = ("content", "Content", "new_string", "Replacement", "newText", "file_text", "patch")
 CONT_KEYS = ("continuationActive", "stop_hook_active", "stopHookActive")
-PATCH_HEADER_RE = re.compile(r"^\*\*\* (?:Add File|Update File): (.+)$", re.M)
+PATCH_HEADER_RE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M)
+PATCH_BLOCK_RE = re.compile(r"\*\*\* Begin Patch[\s\S]*?(?:\*\*\* End Patch|$)")
 
 
 @dataclass
@@ -34,6 +35,7 @@ class Event:
     command: str = ""
     file_path: str = ""
     file_content: str = ""
+    file_paths: list = field(default_factory=list)
     final_text: str = ""
     model: str = ""
     session: str = ""
@@ -70,35 +72,51 @@ def _as_dict(args):
     return {}
 
 
+def _strip_patch_blocks(text):
+    if "*** Begin Patch" not in text:
+        return text
+    stripped = PATCH_BLOCK_RE.sub("", text).strip()
+    return stripped
+
+
 def _command_from(args):
     if isinstance(args, str) and not args.lstrip().startswith("{"):
-        if "*** Begin Patch" in args:
-            return ""
-        return args
+        return _strip_patch_blocks(args)
     d = _as_dict(args)
     for k in CMD_KEYS:
         v = d.get(k)
         if isinstance(v, str):
-            if "*** Begin Patch" in v:
-                return ""
-            return v
+            return _strip_patch_blocks(v)
         if isinstance(v, list):
-            return " ".join(str(x) for x in v)
+            return _strip_patch_blocks(" ".join(str(x) for x in v))
     return ""
 
 
-def _file_write_from(tool, args):
+def _file_writes_from(tool, args):
     raw_patch = args if isinstance(args, str) else ""
     d = _as_dict(args)
-    if not raw_patch and isinstance(d.get("command"), str) and "*** Begin Patch" in d["command"]:
-        raw_patch = d["command"]
+    if not raw_patch:
+        for k in (*CMD_KEYS, "patch", "input"):
+            v = d.get(k)
+            if isinstance(v, str) and "*** Begin Patch" in v:
+                raw_patch = v
+                break
     if "*** Begin Patch" in raw_patch:
-        targets = PATCH_HEADER_RE.findall(raw_patch)
-        return (targets[0].strip() if targets else ""), raw_patch
+        targets = []
+        for raw_t in PATCH_HEADER_RE.findall(raw_patch):
+            t = raw_t.strip()
+            if t and t not in targets:
+                targets.append(t)
+        added_lines = [
+            ln[1:] for ln in raw_patch.splitlines()
+            if ln.startswith("+") and not ln.startswith("+++")
+        ]
+        patch_body = "\n".join(added_lines) if added_lines else raw_patch
+        return targets, patch_body
 
     tl = (tool or "").lower()
     if any(m in tl for m in ("read", "view", "grep", "search", "list", "glob")):
-        return "", ""
+        return [], ""
 
     path = ""
     for k in PATH_KEYS:
@@ -123,8 +141,13 @@ def _file_write_from(tool, args):
                         parts.append(item[ck])
     content = "\n".join(parts)
     if path and (content or any(m in tl for m in ("write", "edit", "create", "patch", "save"))):
-        return path, content
-    return ("", content) if content and any(m in tl for m in ("write", "edit", "patch")) else ("", "")
+        return [path], content
+    return ([], content) if content and any(m in tl for m in ("write", "edit", "patch")) else ([], "")
+
+
+def _file_write_from(tool, args):
+    fps, fc = _file_writes_from(tool, args)
+    return (fps[0] if fps else ""), fc
 
 
 def _continuation(evt):
@@ -181,9 +204,10 @@ class Antigravity(Adapter):
     def parse(self, event, evt):
         tc = evt.get("toolCall") or {}
         tool, args = tc.get("name", ""), tc.get("args") or {}
-        fp, fc = _file_write_from(tool, args)
+        fps, fc = _file_writes_from(tool, args)
         final = _last_model_message_from_transcript(evt.get("transcriptPath")) if event == "Stop" else ""
-        return Event(self.name, event, tool=tool, command=_command_from(args), file_path=fp, file_content=fc,
+        return Event(self.name, event, tool=tool, command=_command_from(args),
+                     file_path=(fps[0] if fps else ""), file_content=fc, file_paths=fps,
                      final_text=final, model=evt.get("modelName", ""), session=evt.get("conversationId", ""),
                      cwd=evt.get("cwd", ""), continuation=_continuation(evt), raw=evt)
 
@@ -202,8 +226,9 @@ class Codex(Adapter):
 
     def parse(self, event, evt):
         tool, args = evt.get("tool_name", ""), evt.get("tool_input")
-        fp, fc = _file_write_from(tool, args)
-        return Event(self.name, event, tool=tool, command=_command_from(args), file_path=fp, file_content=fc,
+        fps, fc = _file_writes_from(tool, args)
+        return Event(self.name, event, tool=tool, command=_command_from(args),
+                     file_path=(fps[0] if fps else ""), file_content=fc, file_paths=fps,
                      final_text=evt.get("last_assistant_message") or "", model=evt.get("model") or self.name,
                      session=evt.get("session_id", ""), cwd=evt.get("cwd", ""),
                      continuation=_continuation(evt), raw=evt)
@@ -229,8 +254,9 @@ class ZCode(Adapter):
     def parse(self, event, evt):
         tool = evt.get("toolName") or evt.get("tool_name") or ""
         args = evt.get("toolInput") or evt.get("tool_input")
-        fp, fc = _file_write_from(tool, args)
-        return Event(self.name, event, tool=tool, command=_command_from(args), file_path=fp, file_content=fc,
+        fps, fc = _file_writes_from(tool, args)
+        return Event(self.name, event, tool=tool, command=_command_from(args),
+                     file_path=(fps[0] if fps else ""), file_content=fc, file_paths=fps,
                      final_text=evt.get("responsePreview") or evt.get("last_assistant_message") or "",
                      model=evt.get("model") or "zcode", session=evt.get("sessionId", ""), cwd=evt.get("cwd", ""),
                      continuation=_continuation(evt), raw=evt)
@@ -253,11 +279,12 @@ class Cursor(Adapter):
     def parse(self, event, evt):
         tool = evt.get("tool_name") or evt.get("hook_event_name") or "shell"
         cmd = evt.get("command") if isinstance(evt.get("command"), str) else _command_from(evt.get("tool_input"))
-        fp, fc = _file_write_from(tool, evt.get("tool_input") or evt)
+        fps, fc = _file_writes_from(tool, evt.get("tool_input") or evt)
         roots = evt.get("workspace_roots") or []
         cwd = evt.get("cwd") or (roots[0] if roots else "")
         final = evt.get("response") or evt.get("last_assistant_message") or evt.get("text") or ""
-        return Event(self.name, event, tool=tool, command=cmd, file_path=fp, file_content=fc,
+        return Event(self.name, event, tool=tool, command=cmd,
+                     file_path=(fps[0] if fps else ""), file_content=fc, file_paths=fps,
                      final_text=final, model=evt.get("model") or "cursor",
                      session=evt.get("conversation_id") or evt.get("session_id") or "",
                      cwd=cwd, continuation=_continuation(evt), raw=evt)
@@ -281,9 +308,10 @@ class GeminiCLI(Adapter):
 
     def parse(self, event, evt):
         tool, args = evt.get("tool_name", ""), evt.get("tool_input")
-        fp, fc = _file_write_from(tool, args)
+        fps, fc = _file_writes_from(tool, args)
         final = evt.get("prompt_response") or evt.get("last_assistant_message") or ""
-        return Event(self.name, event, tool=tool, command=_command_from(args), file_path=fp, file_content=fc,
+        return Event(self.name, event, tool=tool, command=_command_from(args),
+                     file_path=(fps[0] if fps else ""), file_content=fc, file_paths=fps,
                      final_text=final, model=evt.get("model") or "gemini-cli",
                      session=evt.get("session_id", ""), cwd=evt.get("cwd", ""),
                      continuation=_continuation(evt), raw=evt)
@@ -302,9 +330,10 @@ class Copilot(Adapter):
     def parse(self, event, evt):
         tool = evt.get("toolName") or evt.get("tool_name") or ""
         args = evt.get("toolArgs") if "toolArgs" in evt else evt.get("tool_input")
-        fp, fc = _file_write_from(tool, args)
+        fps, fc = _file_writes_from(tool, args)
         final = evt.get("response") or evt.get("last_assistant_message") or ""
-        return Event(self.name, event, tool=tool, command=_command_from(args), file_path=fp, file_content=fc,
+        return Event(self.name, event, tool=tool, command=_command_from(args),
+                     file_path=(fps[0] if fps else ""), file_content=fc, file_paths=fps,
                      final_text=final, model=evt.get("model") or "copilot",
                      session=evt.get("sessionId") or evt.get("session_id") or "",
                      cwd=evt.get("cwd", ""), continuation=_continuation(evt), raw=evt)
@@ -331,12 +360,14 @@ class GenericJsonAdapter(Adapter):
 
     def parse(self, event, evt):
         s = self.spec
+        fp = _dot_get(evt, s.get("file_path", "tool_input.file_path"))
         return Event(
             self.name, event,
             tool=_dot_get(evt, s.get("tool_path", "tool_name")),
             command=_dot_get(evt, s.get("command_path", "tool_input.command")),
-            file_path=_dot_get(evt, s.get("file_path", "tool_input.file_path")),
+            file_path=fp,
             file_content=_dot_get(evt, s.get("content_path", "tool_input.content")),
+            file_paths=[fp] if fp else [],
             final_text=_dot_get(evt, s.get("final_text_path", "last_assistant_message")),
             model=_dot_get(evt, s.get("model_path", "model")) or self.name,
             session=_dot_get(evt, s.get("session_path", "session_id")),

@@ -22,8 +22,9 @@ def _sample_of(ev):
     if ev.event == "PreToolUse":
         if ev.command:
             return ev.command
-        if ev.file_path or ev.file_content:
-            return f"{ev.file_path}::{ev.file_content[:120]}"
+        paths = list(ev.file_paths) if getattr(ev, "file_paths", None) else ([ev.file_path] if ev.file_path else [])
+        if paths or ev.file_content:
+            return f"{','.join(paths)}::{ev.file_content[:120]}"
     return ev.final_text or ""
 
 
@@ -32,15 +33,21 @@ def evaluate(rules, ev, lang="auto"):
     if ev.event == "PreToolUse":
         if ev.command:
             hits += [r for r in rules if r.kind == "command" and r.applies_to(ev.client) and r.match_command(ev.command)]
-        if ev.file_path or ev.file_content:
+        raw_paths = list(ev.file_paths) if getattr(ev, "file_paths", None) else ([ev.file_path] if ev.file_path else [])
+        if raw_paths or ev.file_content:
             cwd_clean = ev.cwd.rstrip("/\\")
-            eff_path = (
-                f"{cwd_clean}/{ev.file_path}"
-                if (cwd_clean and ev.file_path and not os.path.isabs(ev.file_path))
-                else ev.file_path
-            )
-            hits += [r for r in rules if r.kind == "file_write" and r.applies_to(ev.client)
-                     and r.match_file_write(eff_path, ev.file_content)]
+            eff_paths = [
+                f"{cwd_clean}/{p}"
+                if (cwd_clean and p and not os.path.isabs(p))
+                else p
+                for p in (raw_paths or [""])
+            ]
+            hits += [
+                r for r in rules
+                if r.kind == "file_write"
+                and r.applies_to(ev.client)
+                and any(r.match_file_write(ep, ev.file_content) for ep in eff_paths)
+            ]
     elif ev.event == "Stop" and ev.final_text and not ev.continuation:
         hits = [r for r in rules if r.kind == "stop" and r.applies_to(ev.client) and r.match_stop(ev.final_text, ev.cwd)]
     if not hits:
@@ -135,9 +142,12 @@ def run_hook(client, event, raw, cfg, rules=None):
     ledger = Ledger(cfg.ledger_dir)
     evt = json.loads(raw) if raw.strip() else {}
     if getattr(cfg, "debug", False):
-        os.makedirs(cfg.ledger_dir, exist_ok=True)
-        with io.open(os.path.join(cfg.ledger_dir, f"debug-last-{client}-{event}.json"), "w", encoding="utf-8") as f:
-            f.write(raw[:20000])
+        try:
+            os.makedirs(cfg.ledger_dir, exist_ok=True)
+            with io.open(os.path.join(cfg.ledger_dir, f"debug-last-{client}-{event}.json"), "w", encoding="utf-8") as f:
+                f.write(raw[:20000])
+        except Exception as de:
+            ledger.error(f"debug-write {type(de).__name__}: {de}")
     ev = ad.parse(event, evt)
     if rules is None:
         rules = rules_mod.load_files(cfg.pack_paths(), cfg.disabled)
@@ -146,9 +156,15 @@ def run_hook(client, event, raw, cfg, rules=None):
     d, hits = evaluate(rules, ev, lang=getattr(cfg, "lang", "auto"))
     ws = cfg.workspace_of(ev.cwd)
     for r in hits:
-        ledger.record(ev, r, d.kind if r.action in ("deny", "block") else "warn", ws)
+        try:
+            ledger.record(ev, r, d.kind if r.action in ("deny", "block") else "warn", ws)
+        except Exception as le:
+            ledger.error(f"ledger-record {type(le).__name__}: {le}")
     if d.kind == "block" and ev.session:
-        ledger.mark_stop_blocked(ev.session)
+        try:
+            ledger.mark_stop_blocked(ev.session)
+        except Exception as le:
+            ledger.error(f"ledger-stop-state {type(le).__name__}: {le}")
     return ad.render(ev, d)
 
 
