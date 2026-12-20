@@ -229,6 +229,13 @@ class TestRules(unittest.TestCase):
             out3, rc3, _ = engine.run_hook("codex", "PreToolUse", raw3, cfg, loaded)
             self.assertEqual((out3, rc3), ("", 0))
 
+            # 4) `code` field payload (e.g. execute_code / script tool) -> MUST DENY destructive commands
+            raw4 = json.dumps({"session_id": "s4", "cwd": tmp, "tool_name": "execute_code", "tool_input": {"code": "git reset --hard HEAD"}})
+            out4, rc4, _ = engine.run_hook("codex", "PreToolUse", raw4, cfg, loaded)
+            self.assertEqual(rc4, 0)
+            self.assertEqual(json.loads(out4)["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("GIT-DESTRUCTIVE-UNSIGNED", out4)
+
 
 if __name__ == "__main__":
     unittest.main()

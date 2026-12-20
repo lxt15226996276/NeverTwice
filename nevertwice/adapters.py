@@ -19,7 +19,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-CMD_KEYS = ("command", "CommandLine", "cmd", "script")
+CMD_KEYS = ("command", "CommandLine", "cmd", "script", "code")
 PATH_KEYS = ("file_path", "Path", "path", "target_file", "filePath")
 CONTENT_KEYS = ("content", "Content", "new_string", "Replacement", "newText", "file_text", "patch")
 CONT_KEYS = ("continuationActive", "stop_hook_active", "stopHookActive")

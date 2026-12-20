@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3 — 2026-12-21
+
+- **`code` payload inspection (`adapters.py`)**: Extended `CMD_KEYS` with `"code"` so tools passing executable code/shell snippets via `code` fields (e.g. MCP `execute_code` / script runners) undergo the same `command` and mixed-patch guardrail evaluation.
+
 ## 0.2.2 — 2026-12-21
 
 Security hardening across multi-file patches, per-line secret exemptions, `.git` path normalization, git flag handling, bytecode suppression, and best-effort ledger writes:
