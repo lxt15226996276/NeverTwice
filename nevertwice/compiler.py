@@ -279,7 +279,6 @@ def build(cfg, c, apply=False):
     else:
         manifest = {}
     out_root = kdir if apply else os.path.join(stage, "knowledge")
-    os.makedirs(out_root, exist_ok=True)
     link_dir = kdir.replace("\\", "/")
     results, emitted_knowledge = [], set()
     for t in c["targets"]:
@@ -295,22 +294,30 @@ def build(cfg, c, apply=False):
             outside = ""
         final = text + ("\n" + outside + "\n" if outside else "")
         results.append((t, path, final, core, know, demoted, existing))
-    for s in secs:
-        if s["id"] in emitted_knowledge:
-            with io.open(os.path.join(out_root, f"{s['id']}.md"), "w", encoding="utf-8", newline="\n") as f:
-                f.write(f"<!-- nevertwice knowledge: {s['id']} | origin: {', '.join(s['origin'])} -->\n" + s["body"])
     landed = set()
     for _, _, _, core, know, _, _ in results:
         landed |= {s["id"] for s in core} | {s["id"] for s in know}
     lost = [s["id"] for s in secs if s["tier"] != "drop" and s["id"] not in landed]
+    over_budget = []
     print(f"sections={len(secs)} knowledge_files={len(emitted_knowledge)} lost={len(lost)} budget={budget // 1024}KB")
     for t, path, final, core, know, demoted, existing in results:
         size = len(final.encode("utf-8"))
+        if size > budget:
+            over_budget.append((t["client"], size))
         print(f"  [{t['client']}:{t.get('format', 'markdown')}] {path}: {len(existing)}B -> {size}B  core={len(core)} knowledge={len(know)}"
               f"{'  OVER BUDGET' if size > budget else ''}{'  demoted=' + ','.join(demoted) if demoted else ''}")
     if lost:
         print("LOST (not emitted anywhere):", lost)
         return 1
+    # W06: Refuse before writing ANY knowledge or target file if any target exceeds budget
+    if over_budget:
+        print("ABORTED (OVER BUDGET before write):", over_budget)
+        return 1
+    os.makedirs(out_root, exist_ok=True)
+    for s in secs:
+        if s["id"] in emitted_knowledge:
+            with io.open(os.path.join(out_root, f"{s['id']}.md"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(f"<!-- nevertwice knowledge: {s['id']} | origin: {', '.join(s['origin'])} -->\n" + s["body"])
     if not apply:
         os.makedirs(stage, exist_ok=True)
         for t, path, final, *_ in results:
@@ -347,21 +354,29 @@ def check(cfg, c):
         path = expand(t["path"], cfg.base_dir)
         text = _read_text(path, encoding="utf-8-sig")
         size = len(text.encode("utf-8"))
-        has = BEGIN in text and END in text
-        outside = len(_strip_managed(text).strip()) if has else size
-        block = text.split(BEGIN, 1)[1].split(END, 1)[0] if has else ""
+        b_cnt, e_cnt = text.count(BEGIN), text.count(END)
+        b_idx, e_idx = text.find(BEGIN), text.find(END)
+        well_formed = (b_cnt == 1 and e_cnt == 1 and 0 <= b_idx < e_idx)
+        outside = len(_strip_managed(text).strip()) if well_formed else size
+        block = text[b_idx + len(BEGIN):e_idx] if well_formed else ""
         index = block.split("## 按需知识库", 1)[1] if "## 按需知识库" in block else ""
         links = re.findall(r"\| `([^`/\\]+\.md)` \|", index)
         dangling = [l for l in links if not os.path.exists(os.path.join(kdir, l))]
         state = "ok"
-        if not has:
+        if b_cnt == 0 or e_cnt == 0:
             state, bad = "NO MARKERS", bad + 1
+        elif b_cnt > 1 or e_cnt > 1:
+            state, bad = "DUP MARKERS", bad + 1
+        elif b_idx > e_idx:
+            state, bad = "INVERTED MARKERS", bad + 1
+        elif not block.strip():
+            state, bad = "EMPTY BLOCK", bad + 1
         elif size > budget:
             state, bad = "OVER BUDGET", bad + 1
         elif dangling:
             state, bad = f"DANGLING {len(dangling)}", bad + 1
         print(f"  [{t['client']}] {path}: {size}B {state}; text outside markers: {outside} chars"
-              f"{' (run adopt to absorb)' if has and outside else ''}")
+              f"{' (run adopt to absorb)' if well_formed and outside else ''}")
     return 1 if bad else 0
 
 

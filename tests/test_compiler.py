@@ -168,8 +168,66 @@ class TestCompiler(unittest.TestCase):
                 after_absorb = f.read()
             _, tail_after = after_absorb.split(compiler.END, 1)
             self.assertEqual(tail_after.strip(), "")
+
+    def test_check_rejects_empty_inverted_duplicate_markers_and_ledger_privacy(self):
+        from types import SimpleNamespace
+        from nevertwice import adapters, engine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = os.path.join(tmp, "AGENTS.md")
+            cfg = config_mod.Config(base_dir=tmp, ledger_dir=os.path.join(tmp, "ledger"), compile={})
+            c = {"targets": [{"client": "codex", "path": tpath}], "budget_kb": 4}
+            for bad_content in (
+                f"{compiler.BEGIN}\n{compiler.END}\n",
+                f"{compiler.END}\n{compiler.BEGIN}\n",
+                f"{compiler.BEGIN}\nA\n{compiler.END}\n{compiler.BEGIN}\nB\n{compiler.END}\n",
+                "no markers here\n",
+            ):
+                with open(tpath, "w", encoding="utf-8") as f:
+                    f.write(bad_content)
+                rc, _ = _quiet(compiler.check, cfg, c)
+                self.assertEqual(rc, 1, f"expected check=1 for {bad_content!r}")
+
+            # W11: Ledger.record must not store raw command canary; Copilot PreToolUse neutral must be empty
+            ev = adapters.Event("codex", "PreToolUse", command="echo SECRET_CANARY_TOKEN_999")
+            led = engine.Ledger(os.path.join(tmp, "ledger"))
+            led.record(ev, SimpleNamespace(id="demo"), "warn", "ws")
+            with open(led.hits, encoding="utf-8") as f:
+                hits_raw = f.read()
+            self.assertNotIn("SECRET_CANARY_TOKEN_999", hits_raw)
+            self.assertIn('"sample_len"', hits_raw)
+            out, code, _ = engine.neutral_render("copilot", "PreToolUse")
+            self.assertEqual((out, code), ("", 0))
+            with open(tpath, "w", encoding="utf-8") as f:
+                f.write(f"{compiler.BEGIN}\n## Ok\n\nValid.\n{compiler.END}\n")
             rc, _ = _quiet(compiler.check, cfg, c)
             self.assertEqual(rc, 0)
+
+    def test_build_aborts_before_writing_when_over_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, c, codex_path, zcode_path = _make_config(tmp)
+            c["budget_kb"] = 0.05  # 51 bytes - impossible to fit even minimal header
+            sdir = os.path.join(tmp, "sources", "sections")
+            os.makedirs(sdir, exist_ok=True)
+            compiler.write_section(sdir, {
+                "id": "big", "title": "Big", "tier": "core",
+                "clients": ["codex", "zcode"], "summary": "Big core",
+                "order": 10, "origin": ["codex", "zcode"],
+                "body": "## Big\n\n" + ("X" * 300) + "\n",
+            })
+            compiler.write_section(sdir, {
+                "id": "kb-item", "title": "KB Item", "tier": "knowledge",
+                "clients": ["codex", "zcode"], "summary": "KB note",
+                "order": 20, "origin": ["codex", "zcode"],
+                "body": "## KB Item\n\nDetails.\n",
+            })
+            with open(os.path.join(tmp, "sources", "tiers.toml"), "w", encoding="utf-8") as f:
+                f.write('core = ["big"]\nknowledge = ["kb-item"]\ndrop = []\n')
+            rc, out = _quiet(compiler.build, cfg, c, apply=True)
+            self.assertEqual(rc, 1)
+            self.assertIn("OVER BUDGET", out)
+            self.assertFalse(os.path.exists(codex_path))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "knowledge")))
 
     def test_build_refuses_external_edit_before_first_apply(self):
         with tempfile.TemporaryDirectory() as tmp:

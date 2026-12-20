@@ -60,8 +60,8 @@ def snippet(client, config_path):
     raise SystemExit(f"unknown client {client}")
 
 
-def _has_mark(groups):
-    return any(MARK in json.dumps(g, ensure_ascii=False) for g in groups)
+def _is_managed_group(group):
+    return MARK in json.dumps(group, ensure_ascii=False)
 
 
 def merge(client, doc, snip):
@@ -79,8 +79,10 @@ def merge(client, doc, snip):
         events = events.setdefault("events", {})
     for ev, groups in snip.items():
         cur = events.setdefault(ev, [])
-        if not _has_mark(cur):
-            cur.extend(groups)
+        # W12: Replace existing NeverTwice-managed hooks in-place while preserving third-party hooks
+        kept = [g for g in cur if not _is_managed_group(g)]
+        kept.extend(groups)
+        events[ev] = kept
     return doc
 
 

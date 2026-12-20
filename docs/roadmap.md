@@ -1,8 +1,8 @@
 # 路线图 / Roadmap
 
 - [ ] Codex、Claude Code 的 Stop 门禁实测（欢迎社区提交实测记录）
-- [ ] 更多客户端适配器：Cursor、OpenCode、Gemini CLI、Copilot CLI
-- [ ] 写文件类规则（PreToolUse 拦截写入受保护路径，按工作区配置白名单）
+- [x] 更多客户端适配器：Cursor、Gemini CLI、Copilot CLI（Spec-Pinned 契约 + 夹具回放；OpenCode 等持续欢迎社区 `ntw probe` 夹具）
+- [x] 写文件类规则（`kind = "file_write"`，PreToolUse + `ntw git-hook` 拦截密钥与受保护写入）
 - [ ] PostToolUse 字节检查：BOM / 换行风格被意外改变
 - [ ] `ntw replay`：通用的历史载荷回放，计算规则命中率与误拦率
 - [ ] 账本跨机器汇总（只汇总规则 ID 与计数，不上传命令原文）

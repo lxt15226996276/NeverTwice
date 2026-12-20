@@ -86,8 +86,6 @@ def check_mutation(rules):
 def _expected_neutral_pre(client):
     if client == "cursor":
         return '{"permission": "allow"}'
-    if client == "copilot":
-        return '{"permissionDecision": "allow"}'
     if client == "gemini-cli":
         return "{}"
     return ""

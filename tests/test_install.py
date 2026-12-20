@@ -95,6 +95,20 @@ class TestInstall(unittest.TestCase):
                     baks = glob.glob(f"{target}.bak-nevertwice-*")
                     self.assertGreaterEqual(len(baks), 1)
 
+    def test_reconfigure_replaces_old_config_path_across_all_clients(self):
+        for client in ("codex", "claude-code", "zcode", "copilot", "cursor", "gemini-cli", "antigravity", "mcp"):
+            with self.subTest(client=client):
+                doc = {}
+                if client == "codex":
+                    doc = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo keep-third-party"}]}]}}
+                d1 = install.merge(client, doc, install.snippet(client, "first.toml"))
+                d2 = install.merge(client, d1, install.snippet(client, "second.toml"))
+                raw = json.dumps(d2, ensure_ascii=False)
+                self.assertNotIn("first.toml", raw)
+                self.assertIn("second.toml", raw)
+                if client == "codex":
+                    self.assertIn("keep-third-party", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

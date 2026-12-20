@@ -314,7 +314,8 @@ class Copilot(Adapter):
             if d.kind == "deny":
                 return json.dumps({"permissionDecision": "deny", "permissionDecisionReason": d.text},
                                   ensure_ascii=False), 0, ""
-            return json.dumps({"permissionDecision": "allow"}), 0, (d.text if d.kind == "warn" else "")
+            # W11: Neutral / warn-only returns empty stdout (no explicit allow decision), matching AGENTS §3 neutrality.
+            return "", 0, (d.text if d.kind == "warn" else "")
         if ev.event == "Stop" and d.kind == "block":
             return json.dumps({"decision": "block", "reason": d.text}, ensure_ascii=False), 0, ""
         return "{}", 0, (d.text if d.kind == "warn" else "")

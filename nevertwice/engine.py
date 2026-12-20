@@ -82,9 +82,10 @@ class Ledger:
     def record(self, ev, rule, action, workspace):
         self._ensure()
         sample = _sample_of(ev)
+        # W11: Never persist raw command/file fragments to hits.jsonl (prevents secret/PII leaks in ledger).
         row = {"ts": datetime.datetime.now().isoformat(timespec="seconds"), "client": ev.client, "event": ev.event,
                "model": ev.model, "workspace": workspace, "rule": rule.id, "action": action, "session": ev.session,
-               "sample_sha1": hashlib.sha1(sample.encode("utf-8")).hexdigest()[:12], "sample_head": sample[:80]}
+               "sample_sha1": hashlib.sha1(sample.encode("utf-8")).hexdigest()[:12], "sample_len": len(sample)}
         with io.open(self.hits, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 

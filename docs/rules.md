@@ -22,6 +22,24 @@ counterexamples = ["git reset --hard HEAD~1"]       # 必须命中
 negatives = ["git reset --soft HEAD~1"]             # 不得命中
 ```
 
+## 写文件规则（kind = "file_write"）
+
+在 PreToolUse（写文件工具）及 `ntw git-hook check-staged` 时检查目标文件路径与写入内容（如防止硬编码密钥或误写受保护路径）。
+
+```toml
+[[rule]]
+id = "SECRET-IN-SOURCE"
+kind = "file_write"
+title = "禁止向源码写入硬编码密钥或私钥"
+source = "real credential leak incident"
+path_pattern = '\.(py|js|ts|cs|json|toml|ya?ml)$'   # 可选：按目标路径限定
+pattern = 'ghp_[A-Za-z0-9]{36}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----'
+action = "deny"
+fix = "从环境变量或未入库的本地配置文件读取密钥，严禁硬编码到源码。"
+counterexamples = ["src/app.py::KEY='ghp_1234567890abcdefghijklmnopqrstuvwxyz'"]
+negatives = ["src/app.py::KEY=os.environ['GH_TOKEN']"]
+```
+
 ## 收尾规则（kind = "stop"）
 
 在模型想结束本轮时，检查它的最终回复。
