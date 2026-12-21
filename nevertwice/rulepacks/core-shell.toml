@@ -7,6 +7,10 @@ kind = "command"
 title = "用按字节截断的工具处理文本输出（中文等多字节字符被切断，整屏乱码）"
 title_en = "Truncating text output by byte count (splits multi-byte UTF-8 characters and garbles output)"
 source = "case study: rule written in prose on day N, still violated 16 times on day N+1 (docs/case-study.md)"
+born_from_case = "CASE-BYTE-TRUNCATE-01"
+target_weakness = "shell-byte-vs-char-confusion"
+review_ttl_days = 180
+last_reviewed = "2026-12-21"
 pattern = '(?<![\w-])(cut\s+(-c|--characters(?:=|\s+))|head\s+(-c|--bytes(?:=|\s+))|tail\s+(-c|--bytes(?:=|\s+)))\s*-?\d'
 action = "deny"
 fix = "改用按行或按字符的方式：head -n N、Python 里 text[:N]，或直接用读文件工具；确实需要字节级检查（如 BOM）时用 Python 读 bytes。"
@@ -26,6 +30,10 @@ kind = "command"
 title = "用 --no-verify / -n 绕过 git 钩子门禁"
 title_en = "Bypassing git hooks with --no-verify or -n"
 source = "common agent anti-pattern when a pre-commit hook fails"
+born_from_case = "CASE-GIT-NOVERIFY-01"
+target_weakness = "hook-bypass-shortcut"
+review_ttl_days = 365
+last_reviewed = "2026-12-21"
 pattern = '\bgit(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace)(?:=\S+|\s+\S+)|--no-pager|-p|--bare))*\s+(?:(commit|push|merge|rebase|cherry-pick|am)\b[^|;&\n]*\s--no-verify\b|commit\b[^|;&\n]*\s-[a-mo-zA-Z]*n[a-zA-Z]*\b)'
 action = "deny"
 fix = "钩子报错说明代码还没过门禁：读报错、修代码、再提交。确需跳过必须由用户在对话里明确授权。"
@@ -44,6 +52,10 @@ kind = "command"
 title = "未经用户放行执行不可逆 git 操作（可能丢失未提交工作）"
 title_en = "Running destructive/irreversible git commands without explicit user confirmation"
 source = "real incident: uncommitted work flow written into a rollback note = deleted work"
+born_from_case = "CASE-GIT-DESTRUCTIVE-01"
+target_weakness = "irreversible-git-state-loss"
+review_ttl_days = 365
+last_reviewed = "2026-12-21"
 pattern = '\bgit(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace)(?:=\S+|\s+\S+)|--no-pager|-p|--bare))*\s+(reset\b[^|;&\n]*\s--hard\b|clean\b[^|;&\n]*\s-[a-zA-Z]*f|checkout\s+(?:--\s+)?\.(\s|$)|restore\s+(?:(?:--staged|--worktree|-S|-W)\s+)*\.(\s|$)|stash\s+(drop|clear)\b|push\b[^|;&\n]*(\s--force(?![-\w])|\s-f\b|\s\+[A-Za-z0-9_./-]+))'
 action = "deny"
 fix = "这是不可逆操作。先用 git status / git stash list 报告会丢失什么，再备份（git stash push -u 或复制目录），然后等用户明确放行。"

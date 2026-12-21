@@ -81,6 +81,14 @@ def main(argv=None):
     r.add_argument("--config")
     r.add_argument("--days", type=int, default=7)
 
+    au = sub.add_parser("audit-ttl", help="audit rule genealogy, TTL expiration, regex latency, and de-scaffolding candidates")
+    au.add_argument("--config")
+    au.add_argument("--today", help="reference ISO date YYYY-MM-DD (default: today)")
+    au.add_argument("--days", type=int, default=90, help="hit-ledger lookback window in days")
+    au.add_argument("--latency-ms", type=float, default=50.0, help="per-rule regex latency budget in ms")
+    au.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    au.add_argument("--strict", action="store_true", help="exit 1 if any rule is overdue, missing metadata, or slow")
+
     inv = sub.add_parser("inventory", help="extract pitfall ledgers into an index + matrix report")
     inv.add_argument("--config", required=True)
 
@@ -149,6 +157,16 @@ def main(argv=None):
     if a.cmd == "report":
         from . import report
         return report.run(config_mod.load(a.config), a.days)
+    if a.cmd == "audit-ttl":
+        from . import audit_ttl
+        return audit_ttl.run(
+            config_mod.load(a.config),
+            today_str=a.today,
+            window_days=a.days,
+            as_json=a.json,
+            strict=a.strict,
+            latency_budget_ms=a.latency_ms,
+        )
     if a.cmd == "inventory":
         from . import inventory
         return inventory.run(config_mod.load(a.config))

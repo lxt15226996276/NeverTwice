@@ -9,9 +9,11 @@ Three rule kinds:
 Every rule MUST ship `counterexamples` (must trigger) and `negatives` (must not trigger);
 `nevertwice selftest` replays all of them. A rule without examples fails to load.
 """
+import datetime
 import os
 import posixpath
 import re
+import time
 import tomllib
 from dataclasses import dataclass, field
 
@@ -60,6 +62,10 @@ class Rule:
     title_en: str = ""
     fix_en: str = ""
     source: str = ""
+    born_from_case: str = ""
+    target_weakness: str = ""
+    review_ttl_days: int = 0
+    last_reviewed: str = ""
     clients: list = field(default_factory=list)
     counterexamples: list = field(default_factory=list)
     negatives: list = field(default_factory=list)
@@ -188,10 +194,24 @@ def parse_rule(d, origin=""):
             raise RuleError(f"{rid}: missing {key}")
     if not d.get("counterexamples") or not d.get("negatives"):
         raise RuleError(f"{rid}: counterexamples and negatives are mandatory")
+    raw_ttl = d.get("review_ttl_days", 0)
+    if isinstance(raw_ttl, bool) or not isinstance(raw_ttl, int) or raw_ttl < 0:
+        raise RuleError(f"{rid}: review_ttl_days must be a non-negative integer")
+    raw_reviewed = str(d.get("last_reviewed", "") or "").strip()
+    if raw_reviewed:
+        try:
+            datetime.date.fromisoformat(raw_reviewed)
+        except ValueError as e:
+            raise RuleError(f"{rid}: invalid last_reviewed ISO date {raw_reviewed!r}") from e
     r = Rule(
         id=rid, title=d["title"], kind=kind, action=action, fix=d["fix"],
         title_en=d.get("title_en", ""), fix_en=d.get("fix_en", ""),
-        source=d.get("source", ""), clients=list(d.get("clients", [])),
+        source=d.get("source", ""),
+        born_from_case=str(d.get("born_from_case", "") or "").strip(),
+        target_weakness=str(d.get("target_weakness", "") or "").strip(),
+        review_ttl_days=raw_ttl,
+        last_reviewed=raw_reviewed,
+        clients=list(d.get("clients", [])),
         counterexamples=list(d["counterexamples"]), negatives=list(d["negatives"]),
         strip_quotes=bool(d.get("strip_quotes", False)),
         verify_paths=bool(d.get("verify_paths", False)),
@@ -216,6 +236,41 @@ def parse_rule(d, origin=""):
     except re.error as e:
         raise RuleError(f"{rid}: bad regex: {e}") from e
     return r
+
+
+def benchmark_rule_latency(rule, budget_ms=50.0):
+    """Measure worst-case regex evaluation latency (ms) across examples + adversarial padding.
+
+    Catches catastrophic-backtracking (ReDoS) rules upfront in selftest/audit before they
+    can hold Python's GIL inside a synchronous hook.
+    Returns (max_ms, exceeded_budget, worst_label).
+    """
+    probes = []
+    for idx, ex in enumerate(rule.counterexamples):
+        probes.append((f"counterexample[{idx}]", ex))
+    for idx, ex in enumerate(rule.negatives):
+        probes.append((f"negative[{idx}]", ex))
+    # Adversarial padding probes tuned to trigger nested-quantifier blowups without stalling healthy regexes
+    if rule.kind == "file_write":
+        probes.append(("pad_redos_a", "src/probe.py::" + ("a" * 24) + "!"))
+        probes.append(("pad_long_path", ("dir/" * 60) + "file.py::" + ("x" * 4000)))
+    elif rule.kind == "command":
+        probes.append(("pad_redos_a", ("a" * 24) + "!"))
+        probes.append(("pad_git_flags", "git" + (" -C sub" * 80) + " status " + ("x" * 2000)))
+    else:
+        probes.append(("pad_redos_a", ("a" * 24) + "!"))
+        probes.append(("pad_long_stop", ("Done. " * 200) + ("x" * 2000)))
+
+    max_ms = 0.0
+    worst_label = ""
+    for label, sample in probes:
+        t0 = time.perf_counter()
+        rule.matches(sample)
+        dt = (time.perf_counter() - t0) * 1000.0
+        if dt > max_ms:
+            max_ms = dt
+            worst_label = label
+    return round(max_ms, 2), max_ms > float(budget_ms), worst_label
 
 
 def load_files(paths, disabled=()):

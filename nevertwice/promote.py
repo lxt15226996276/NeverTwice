@@ -34,7 +34,8 @@ def format_rule_toml(d):
     lines = ["[[rule]]"]
     scalar_order = (
         "id", "kind", "title", "title_en", "source",
-        "pattern", "path_pattern", "content_pattern", "unless",
+        "born_from_case", "target_weakness", "last_reviewed",
+        "pattern", "path_pattern", "content_pattern", "unless", "unless_path",
         "claim", "negation", "evidence", "action", "fix", "fix_en",
     )
     for k in scalar_order:
@@ -43,8 +44,9 @@ def format_rule_toml(d):
     for k in ("strip_quotes", "verify_paths"):
         if d.get(k):
             lines.append(f"{k} = true")
-    if d.get("min_chars"):
-        lines.append(f"min_chars = {int(d['min_chars'])}")
+    for int_key in ("min_chars", "review_ttl_days"):
+        if d.get(int_key):
+            lines.append(f"{int_key} = {int(d[int_key])}")
     if d.get("clients"):
         items = ", ".join(_toml_str(c) for c in d["clients"])
         lines.append(f"clients = [{items}]")

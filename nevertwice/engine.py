@@ -10,12 +10,38 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 
 from . import adapters, config as config_mod, rules as rules_mod
 from .adapters import Decision
 
 STOP_COOLDOWN_SEC = 600  # never block the same session's stop twice within this window
+SAFE_MODE_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def is_safe_mode():
+    for env_key in ("NEVERTWICE_SAFE_MODE", "AISMT_SAFE_MODE"):
+        val = str(os.environ.get(env_key, "")).strip().lower()
+        if val in SAFE_MODE_TRUTHY:
+            return True
+    return False
+
+
+def effective_hook_timeout_ms(cfg=None):
+    raw_env = os.environ.get("NEVERTWICE_HOOK_TIMEOUT_MS")
+    if raw_env is not None and str(raw_env).strip() != "":
+        try:
+            v = int(str(raw_env).strip())
+            if v >= 0:
+                return v
+        except ValueError:
+            pass
+    if cfg is not None:
+        v = getattr(cfg, "hook_timeout_ms", config_mod.DEFAULT_HOOK_TIMEOUT_MS)
+        if not isinstance(v, bool) and isinstance(v, int) and v >= 0:
+            return v
+    return config_mod.DEFAULT_HOOK_TIMEOUT_MS
 
 
 def _sample_of(ev):
@@ -168,17 +194,84 @@ def run_hook(client, event, raw, cfg, rules=None):
     return ad.render(ev, d)
 
 
-def hook_main(client, event, config_path=None):
+def run_hook_with_timeout(client, event, raw, cfg, rules=None, timeout_ms=None, _runner=None):
+    """Run synchronous hook evaluation under a hard fail-open deadline (default <=500ms).
+
+    Returns (stdout, code, stderr, timed_out, elapsed_ms).
+    - Protects host clients against slow filesystem/UNC path checks, locked ledgers,
+      giant transcripts, or hung custom runners via a daemon watchdog thread.
+    - Note on CPython GIL: CPU-bound catastrophic regex backtracking inside C `_sre`
+      holds the GIL and is intercepted upfront by the `selftest`/`audit-ttl` 50ms regex
+      latency gate (plus post-hoc SLOW_HOOK logging here).
+    """
+    custom = getattr(cfg, "custom_adapters", None) if cfg else None
+    if is_safe_mode():
+        if cfg is not None:
+            Ledger(cfg.ledger_dir).error(f"SAFE_MODE bypass client={client} event={event}")
+        out, code, err = neutral_render(client, event, custom)
+        return out, code, err, False, 0.0
+
+    budget_ms = effective_hook_timeout_ms(cfg) if timeout_ms is None else int(timeout_ms)
+    runner = _runner or run_hook
+    t0 = time.perf_counter()
+
+    if budget_ms <= 0:
+        out, code, err = runner(client, event, raw, cfg, rules)
+        return out, code, err, False, round((time.perf_counter() - t0) * 1000.0, 2)
+
+    box = {}
+    done = threading.Event()
+
+    def _worker():
+        try:
+            box["result"] = runner(client, event, raw, cfg, rules)
+        except BaseException as exc:  # propagate cleanly back to caller fail-open
+            box["error"] = exc
+        finally:
+            done.set()
+
+    th = threading.Thread(target=_worker, name="nevertwice-hook-worker", daemon=True)
+    th.start()
+    finished = done.wait(timeout=budget_ms / 1000.0)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if not finished:
+        if cfg is not None:
+            Ledger(cfg.ledger_dir).error(
+                f"TIMEOUT_FAIL_OPEN client={client} event={event} budget_ms={budget_ms} elapsed_ms={elapsed_ms}"
+            )
+        out, code, err = neutral_render(client, event, custom)
+        return out, code, err, True, elapsed_ms
+
+    if "error" in box:
+        raise box["error"]
+
+    out, code, err = box["result"]
+    if elapsed_ms > budget_ms and cfg is not None:
+        Ledger(cfg.ledger_dir).error(
+            f"SLOW_HOOK client={client} event={event} budget_ms={budget_ms} elapsed_ms={elapsed_ms}"
+        )
+    return out, code, err, False, elapsed_ms
+
+
+def hook_main(client, event, config_path=None, hard_exit=True):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
     except Exception:
         pass
-    raw, cfg = "", None
+    raw, cfg, timed_out = "", None, False
     try:
-        cfg = config_mod.load(config_path)
-        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        out, code, err = run_hook(client, event, raw, cfg)
+        if is_safe_mode():
+            try:
+                cfg = config_mod.load(config_path)
+            except Exception:
+                cfg = None
+            out, code, err, timed_out, _ = run_hook_with_timeout(client, event, "", cfg)
+        else:
+            cfg = config_mod.load(config_path)
+            raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+            out, code, err, timed_out, _ = run_hook_with_timeout(client, event, raw, cfg)
     except Exception as e:  # fail-open: return the client's neutral wire output
         if cfg is not None:
             Ledger(cfg.ledger_dir).error(f"{client} {event} {type(e).__name__}: {e}")
@@ -187,4 +280,11 @@ def hook_main(client, event, config_path=None):
         sys.stdout.write(out)
     if err:
         sys.stderr.write(err)
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    if timed_out and hard_exit:
+        os._exit(code)
     return code

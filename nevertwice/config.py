@@ -12,6 +12,7 @@ PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(PKG_DIR)
 BUILTIN_PACKS = os.path.join(PKG_DIR, "rulepacks")
 DEFAULT_PACKS = ["core-shell", "file-safety", "evidence"]
+DEFAULT_HOOK_TIMEOUT_MS = 500
 
 
 def expand(path, base):
@@ -42,6 +43,7 @@ class Config:
     custom_adapters: dict = field(default_factory=dict)
     lang: str = "auto"   # "auto" | "zh" | "en"
     debug: bool = False
+    hook_timeout_ms: int = DEFAULT_HOOK_TIMEOUT_MS
     source: str = ""
 
     def workspace_of(self, cwd):
@@ -79,6 +81,9 @@ def load(path=None):
     lang = str(rt.get("lang", "auto")).lower()
     if lang not in ("auto", "zh", "en"):
         lang = "auto"
+    raw_timeout = rt.get("hook_timeout_ms", DEFAULT_HOOK_TIMEOUT_MS)
+    if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout < 0:
+        raw_timeout = DEFAULT_HOOK_TIMEOUT_MS
     cfg = Config(
         base_dir=base,
         ledger_dir=expand(rt.get("ledger_dir", "./ledger"), base),
@@ -91,6 +96,7 @@ def load(path=None):
         custom_adapters=dict(data.get("adapters", {})),
         lang=lang,
         debug=bool(rt.get("debug", False)),
+        hook_timeout_ms=raw_timeout,
         source=path,
     )
     return cfg

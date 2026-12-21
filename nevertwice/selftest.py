@@ -178,6 +178,23 @@ def check_contracts(rules):
     return n, fails
 
 
+def check_genealogy_and_latency(rules, builtin_only_dir=None, latency_budget_ms=50.0):
+    """Verify built-in rulepacks carry valid genealogy/TTL metadata and all rules stay under regex latency budget."""
+    fails, n = [], 0
+    builtin_norm = os.path.normcase(os.path.abspath(builtin_only_dir or config_mod.BUILTIN_PACKS))
+    for r in rules:
+        is_builtin = bool(r.origin) and os.path.normcase(os.path.abspath(r.origin)).startswith(builtin_norm)
+        if is_builtin:
+            n += 1
+            if not (r.born_from_case and r.target_weakness and r.review_ttl_days > 0 and r.last_reviewed):
+                fails.append(f"genealogy missing required TTL fields on built-in rule {r.id}")
+        n += 1
+        max_ms, exceeded, worst = rules_mod.benchmark_rule_latency(r, budget_ms=latency_budget_ms)
+        if exceeded:
+            fails.append(f"latency {r.id} took {max_ms}ms > {latency_budget_ms}ms on {worst}")
+    return n, fails
+
+
 def check_fail_open():
     import subprocess
     import sys
@@ -194,6 +211,17 @@ def check_fail_open():
             expected = _expected_neutral_pre(c).encode("utf-8")
             if p.returncode != 0 or p.stdout != expected:
                 fails.append(f"fail-open [{c}] rc={p.returncode} out={p.stdout[:60]!r} expected={expected!r}")
+        # Safe-mode bypass: destructive command MUST return neutral wire output when NEVERTWICE_SAFE_MODE=1
+        env_safe = {**os.environ, "NEVERTWICE_SAFE_MODE": "1"}
+        n += 1
+        p_safe = subprocess.run(
+            [sys.executable, launcher, "hook", "--client", "codex", "--event", "PreToolUse", "--config", cfgp],
+            input=json.dumps(PAYLOADS["codex"]("git reset --hard HEAD~1")).encode("utf-8"),
+            capture_output=True,
+            env=env_safe,
+        )
+        if p_safe.returncode != 0 or p_safe.stdout != b"":
+            fails.append(f"safe-mode [codex] rc={p_safe.returncode} out={p_safe.stdout[:60]!r}")
     return n, fails
 
 
@@ -224,6 +252,7 @@ def run(cfg=None, verbose=True):
     rules = rules_mod.load_files(packs + extra)
     total, fails = 0, []
     for name, fn in (("rules", lambda: check_rules(rules)), ("mutation", lambda: check_mutation(rules)),
+                     ("genealogy", lambda: check_genealogy_and_latency(rules)),
                      ("contracts", lambda: check_contracts(rules)), ("fail-open", check_fail_open),
                      ("hygiene", check_repo_hygiene)):
         n, f = fn()

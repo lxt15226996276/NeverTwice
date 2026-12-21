@@ -4,6 +4,7 @@
 [runtime]
 ledger_dir = "./ledger"      # hits.jsonl, errors.log, stop-state.json
 debug = false                # true = keep the last raw payload per client/event (for contract debugging)
+hook_timeout_ms = 500        # hard fail-open hook deadline in ms (0 disables; override via NEVERTWICE_HOOK_TIMEOUT_MS)
 
 # Workspaces: used to attribute each hit to a project in reports.
 [[workspaces]]

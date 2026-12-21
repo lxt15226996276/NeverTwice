@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4 — 2026-12-21
+
+Long-term anti-bloat governance and synchronous fast-gate resilience:
+
+- **Rule genealogy & TTL subtraction audit (`ntw audit-ttl`)**: Added optional rule metadata fields (`born_from_case`, `target_weakness`, `review_ttl_days`, `last_reviewed`) across all built-in rulepacks, strict schema validation in `rules.py`, preservation in `promote.py`, and a new `ntw audit-ttl [--today YYYY-MM-DD] [--days 90] [--latency-ms 50] [--json] [--strict]` command that identifies `OVERDUE` / `DUE_SOON` / `MISSING_METADATA` rules and zero-hit overdue de-scaffolding candidates for model-upgrade reviews (never auto-deleting safety rules).
+- **Pre-execution regex latency firewall (`50ms` ReDoS guard)**: Added `benchmark_rule_latency()` to `rules.py`, wired into `selftest` and `audit-ttl`, catching catastrophic-backtracking regexes before they can hold Python's GIL in a live hook.
+- **Synchronous `<=500ms` hook deadline `Fail-Open` & emergency `SAFE_MODE`**: Added configurable `[runtime].hook_timeout_ms = 500` (overridable via `NEVERTWICE_HOOK_TIMEOUT_MS`), `run_hook_with_timeout()` with daemon watchdog + CLI `os._exit(code)` hard exit returning exact client neutral wire output on I/O/UNC/lock stalls (logging `TIMEOUT_FAIL_OPEN` / `SLOW_HOOK`), and `NEVERTWICE_SAFE_MODE=1` / `AISMT_SAFE_MODE=1` zero-rule emergency bypass.
+
 ## 0.2.3 — 2026-12-21
 
 - **`code` payload inspection (`adapters.py`)**: Extended `CMD_KEYS` with `"code"` so tools passing executable code/shell snippets via `code` fields (e.g. MCP `execute_code` / script runners) undergo the same `command` and mixed-patch guardrail evaluation.
