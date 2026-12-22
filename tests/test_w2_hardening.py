@@ -419,6 +419,42 @@ class TestW208RawSliceAndSchemaCensus(unittest.TestCase):
             self.assertEqual(r_tr["code"], "LENGTH_MISMATCH")
             self.assertEqual(r_tr["delta_bytes"], -1)
 
+    def test_missing_model_falls_back_to_unknown_and_records_thinking_tier(self):
+        for client in ("antigravity", "codex", "zcode", "cursor", "gemini-cli", "copilot"):
+            with self.subTest(client=client):
+                ev = adapters.get(client).parse("PreToolUse", {"cwd": "."})
+                self.assertEqual(ev.model, "unknown")
+                self.assertEqual(ev.thinking_tier, "")
+        ev_tier = adapters.get("zcode").parse(
+            "PreToolUse",
+            {"toolName": "bash", "toolInput": {"command": "git reset --hard HEAD"}, "model": "glm-5.3", "thinkingTier": "max", "cwd": "."},
+        )
+        self.assertEqual(ev_tier.model, "glm-5.3")
+        self.assertEqual(ev_tier.thinking_tier, "max")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config_mod.Config(base_dir=tmp, ledger_dir=os.path.join(tmp, "ledger"))
+            rules = rules_mod.load_files([os.path.join(config_mod.BUILTIN_PACKS, "core-shell.toml")])
+            raw = json.dumps({"toolName": "bash", "toolInput": {"command": "git reset --hard HEAD"}, "thinking_tier": "xhigh", "cwd": tmp})
+            out, rc, _ = engine.run_hook("zcode", "PreToolUse", raw, cfg, rules)
+            self.assertEqual(rc, 2)
+            with open(os.path.join(tmp, "ledger", "hits.jsonl"), encoding="utf-8") as hf:
+                rows = [json.loads(ln) for ln in hf]
+            self.assertEqual(rows[-1]["model"], "unknown")
+            self.assertEqual(rows[-1]["thinking_tier"], "xhigh")
+
+        # P1-04: Free-text `thinking` or unknown tier MUST NOT leak private text into hits.jsonl
+        ev_leak = adapters.get("zcode").parse(
+            "PreToolUse",
+            {"toolName": "bash", "toolInput": {"command": "ls"}, "thinking": "InternalProject secret prose", "effort": "PrivateSecretWord"},
+        )
+        self.assertEqual(ev_leak.thinking_tier, "")
+
+        # P2-06: Old positional Event(...) constructor order stays 100% backward compatible
+        ev_pos = adapters.Event("codex", "PreToolUse", "bash", "ls", "", "", [], [], "", "gpt", "sess-legacy", "/tmp")
+        self.assertEqual(ev_pos.session, "sess-legacy")
+        self.assertEqual(ev_pos.cwd, "/tmp")
+        self.assertEqual(ev_pos.thinking_tier, "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,13 @@ def main(argv=None):
     i.add_argument("--target", help="client config file to merge into (omit = print snippet only)")
     i.add_argument("--apply", action="store_true", help="write the merge (a timestamped backup is made first)")
 
+    ui = sub.add_parser("uninstall", help="remove only NeverTwice-managed hooks / MCP config while keeping third-party hooks")
+    ui.add_argument("--client", required=True, help="antigravity|codex|claude-code|zcode|cursor|gemini-cli|copilot|mcp")
+    ui.add_argument("--target", required=True, help="client config file to remove NeverTwice entries from")
+    ui_mode = ui.add_mutually_exclusive_group()
+    ui_mode.add_argument("--dry-run", action="store_true", help="preview resulting config without modifying disk (default)")
+    ui_mode.add_argument("--apply", action="store_true", help="write the removal (creates backup before writing)")
+
     # Plane 2: MCP server (for Cline / Roo / Continue / Trae / Zed / etc.)
     mc = sub.add_parser("mcp", help="run zero-dependency stdio MCP guardrail server")
     mc.add_argument("--config")
@@ -139,6 +146,9 @@ def main(argv=None):
     if a.cmd == "install":
         from . import install
         return install.run(a.client, a.config, a.target, a.apply)
+    if a.cmd == "uninstall":
+        from . import install
+        return install.uninstall(a.client, a.target, apply=bool(a.apply) and not bool(a.dry_run))
     if a.cmd == "mcp":
         from . import mcp_server
         return mcp_server.serve_stdio(a.config)

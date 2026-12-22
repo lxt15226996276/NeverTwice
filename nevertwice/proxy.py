@@ -4,11 +4,9 @@
 For polyglot (Node/Go/Rust/Python) or third-party apps that call an OpenAI-compatible `/v1/chat/completions`
 endpoint directly. Point `OPENAI_BASE_URL=http://127.0.0.1:18787/v1` at this proxy:
 
-- Inspects returned `tool_calls` (shell commands & file writes) against NeverTwice rules.
-- Inspects returned `finish_reason == "stop"` final text against Stop/evidence rules.
-- In `enforce` mode (default), performs at most 1 automatic upstream self-correction retry when blocked,
-  and attaches `X-NeverTwice-Blocked` if a violation still remains.
-- Passes SSE (`stream: true`) and non-chat endpoints through transparently.
+- Inspects returned `tool_calls` (shell commands & file writes) and `finish_reason == "stop"` final text against NeverTwice rules — across ALL choices in both non-streaming JSON and SSE (`stream: true`) responses.
+- In `enforce` mode (default), performs at most 1 automatic upstream self-correction retry on non-streaming blocks, buffers & inspects SSE chat streams before forwarding so text-before-tool_calls and Stop violations cannot bypass, and attaches `X-NeverTwice-Blocked`.
+- Passes non-chat endpoints through transparently.
 - Never logs Authorization / API-key headers.
 """
 import copy
@@ -26,54 +24,181 @@ HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authoriza
 
 
 def inspect_chat_completion(guard, req_obj, resp_obj, cwd=""):
-    """Inspect a non-streaming chat.completion response.
+    """Inspect all choices of a chat.completion response (tool_calls & finish_reason=='stop' final text).
 
     Returns (blocked_rule_ids, reasons_list, retry_messages_or_None).
     """
     choices = resp_obj.get("choices") or []
-    if not choices or not isinstance(choices[0], dict):
+    if not choices:
         return [], [], None
-    choice = choices[0]
-    msg = choice.get("message") or {}
-    finish = choice.get("finish_reason") or ""
     model = resp_obj.get("model") or req_obj.get("model") or "api-proxy"
     base_msgs = list(req_obj.get("messages") or [])
 
-    tool_calls = msg.get("tool_calls") or []
-    if tool_calls:
-        blocked_ids, reasons, tool_replies = [], [], []
-        for tc in tool_calls:
-            fn = tc.get("function") or {}
-            name, args = fn.get("name", ""), fn.get("arguments", "")
-            cmd = _command_from(args, name)
-            pairs = _file_write_pairs_from(name, args, cmd_for_shell=cmd)
-            decs = []
-            if cmd:
-                decs.append(guard.check_command(cmd, cwd=cwd, model=model))
-            for fp, fc in pairs:
-                if fp or fc:
-                    decs.append(guard.check_file_write(fp, fc, cwd=cwd, model=model))
-            bad = [d for d in decs if d.blocked]
-            if bad:
-                text = "\n".join(d.text for d in bad)
-                for d in bad:
-                    blocked_ids.extend(d.rule_ids)
-                    reasons.append(d.text)
-                tool_replies.append({"role": "tool", "tool_call_id": tc.get("id", "call_0"), "content": text})
-            else:
-                tool_replies.append({"role": "tool", "tool_call_id": tc.get("id", "call_0"),
-                                     "content": "(skipped because sibling tool call in batch was blocked)"})
-        if blocked_ids:
-            return blocked_ids, reasons, base_msgs + [msg] + tool_replies
-        return [], [], None
+    all_blocked_ids = []
+    all_reasons = []
+    first_retry = None
 
-    content = msg.get("content")
-    if finish in ("stop", "end_turn") and isinstance(content, str) and content.strip():
-        d = guard.check_final(content, cwd=cwd, model=model)
-        if d.blocked:
-            retry = base_msgs + [{"role": "assistant", "content": content}, {"role": "user", "content": d.text}]
-            return list(d.rule_ids), [d.text], retry
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        msg = choice.get("message") or {}
+        finish = choice.get("finish_reason") or ""
+        tool_calls = msg.get("tool_calls") or []
+        if tool_calls:
+            blocked_ids, reasons, tool_replies = [], [], []
+            for tc in tool_calls:
+                fn = tc.get("function") or {}
+                name, args = fn.get("name", ""), fn.get("arguments", "")
+                cmd = _command_from(args, name)
+                pairs = _file_write_pairs_from(name, args, cmd_for_shell=cmd)
+                decs = []
+                if cmd:
+                    decs.append(guard.check_command(cmd, cwd=cwd, model=model))
+                for fp, fc in pairs:
+                    if fp or fc:
+                        decs.append(guard.check_file_write(fp, fc, cwd=cwd, model=model))
+                bad = [d for d in decs if d.blocked]
+                if bad:
+                    text = "\n".join(d.text for d in bad)
+                    for d in bad:
+                        blocked_ids.extend(d.rule_ids)
+                        reasons.append(d.text)
+                    tool_replies.append({"role": "tool", "tool_call_id": tc.get("id", "call_0"), "content": text})
+                else:
+                    tool_replies.append({"role": "tool", "tool_call_id": tc.get("id", "call_0"),
+                                         "content": "(skipped because sibling tool call in batch was blocked)"})
+            if blocked_ids:
+                all_blocked_ids.extend(blocked_ids)
+                all_reasons.extend(reasons)
+                if first_retry is None:
+                    first_retry = base_msgs + [msg] + tool_replies
+
+        content = msg.get("content")
+        if finish in ("stop", "end_turn") and isinstance(content, str) and content.strip():
+            d = guard.check_final(content, cwd=cwd, model=model)
+            if d.blocked:
+                all_blocked_ids.extend(d.rule_ids)
+                all_reasons.append(d.text)
+                if first_retry is None:
+                    first_retry = base_msgs + [{"role": "assistant", "content": content}, {"role": "user", "content": d.text}]
+
+    if all_blocked_ids:
+        dedup_ids = list(dict.fromkeys(all_blocked_ids))
+        return dedup_ids, all_reasons, first_retry
     return [], [], None
+
+
+def _iter_sse_chunks(text):
+    """Parse OpenAI SSE byte/text stream into JSON dict chunks per WHATWG SSE event rules.
+
+    Multiple `data:` lines inside one event (delimited by an empty line) are joined with `\n`
+    before JSON parsing. Falls back to per-line JSON parsing only if a non-standard server
+    emits multiple JSON objects on consecutive `data:` lines without blank-line separators.
+    """
+    buf = []
+
+    def _flush():
+        if not buf:
+            return []
+        joined = "\n".join(buf)
+        buf.clear()
+        s = joined.strip()
+        if not s or s == "[DONE]":
+            return []
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                return [obj]
+        except Exception:
+            pass
+        objs = []
+        for part in joined.splitlines():
+            p = part.strip()
+            if not p or p == "[DONE]":
+                continue
+            try:
+                obj = json.loads(p)
+                if isinstance(obj, dict):
+                    objs.append(obj)
+            except Exception:
+                continue
+        return objs
+
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip("\r")
+        if line == "":
+            for obj in _flush():
+                yield obj
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            val = line[5:]
+            if val.startswith(" "):
+                val = val[1:]
+            buf.append(val)
+        elif line == "data":
+            buf.append("")
+    for obj in _flush():
+        yield obj
+
+
+def inspect_sse_stream_bytes(guard, req_obj, raw_sse_bytes, cwd=""):
+    """Reassemble ALL choices (tool_calls + content + finish_reason) from OpenAI SSE chunks and inspect them.
+
+    Returns (blocked_rule_ids, reasons_list, assembled_choices).
+    """
+    text = raw_sse_bytes.decode("utf-8", errors="replace") if isinstance(raw_sse_bytes, (bytes, bytearray)) else str(raw_sse_bytes)
+    choices_acc = {}  # choice_idx -> {"content": [], "finish_reason": "", "tool_calls": {tc_idx: {...}}}
+    model = (req_obj or {}).get("model") or "api-proxy"
+    for chunk in _iter_sse_chunks(text):
+        if chunk.get("model"):
+            model = str(chunk["model"])
+        for c in (chunk.get("choices") or []):
+            if not isinstance(c, dict):
+                continue
+            c_idx = int(c.get("index", 0) or 0)
+            c_slot = choices_acc.setdefault(c_idx, {"content": [], "finish_reason": "", "tool_calls": {}})
+            if c.get("finish_reason"):
+                c_slot["finish_reason"] = str(c["finish_reason"])
+            delta = c.get("delta") or {}
+            if not isinstance(delta, dict):
+                continue
+            if isinstance(delta.get("content"), str) and delta["content"]:
+                c_slot["content"].append(delta["content"])
+            for tc in (delta.get("tool_calls") or []):
+                if not isinstance(tc, dict):
+                    continue
+                t_idx = int(tc.get("index", 0) or 0)
+                slot = c_slot["tool_calls"].setdefault(
+                    t_idx, {"id": f"call_{c_idx}_{t_idx}", "type": "function", "function": {"name": "", "arguments": ""}}
+                )
+                if tc.get("id"):
+                    slot["id"] = str(tc["id"])
+                fn = tc.get("function") or {}
+                if isinstance(fn, dict):
+                    if fn.get("name"):
+                        slot["function"]["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        slot["function"]["arguments"] += str(fn["arguments"])
+    if not choices_acc:
+        return [], [], []
+    assembled_choices = []
+    for c_idx in sorted(choices_acc):
+        c_slot = choices_acc[c_idx]
+        tcs = [c_slot["tool_calls"][ti] for ti in sorted(c_slot["tool_calls"])]
+        content_joined = "".join(c_slot["content"])
+        msg = {"role": "assistant", "content": content_joined or None}
+        if tcs:
+            msg["tool_calls"] = tcs
+        assembled_choices.append({
+            "index": c_idx,
+            "finish_reason": c_slot["finish_reason"] or ("tool_calls" if tcs else "stop"),
+            "message": msg,
+        })
+    synth = {"model": model, "choices": assembled_choices}
+    ids, reasons, _ = inspect_chat_completion(guard, req_obj or {}, synth, cwd=cwd)
+    return ids, reasons, assembled_choices
 
 
 def _forward_once(upstream_url, method, headers, body_bytes, timeout=120):
@@ -124,18 +249,30 @@ def make_handler(guard, upstream_base, mode="enforce", cwd="", auto_retry=True):
                 return
 
             if req_json and req_json.get("stream"):
+                # P0-1 / P1-01: Buffer entire chat SSE stream before forwarding so text-before-tool_calls
+                # and Stop/evidence violations can NEVER bypass inspection via early passthrough.
+                raw_sse = resp.read()
+                blocked_ids, reasons, _ = inspect_sse_stream_bytes(guard, req_json, raw_sse, cwd=req_cwd)
                 self.send_response(status)
                 for k, v in resp_headers:
                     if k.lower() not in HOP_BY_HOP:
                         self.send_header(k, v)
+                if blocked_ids:
+                    self.send_header("X-NeverTwice-Blocked", ",".join(blocked_ids))
                 self.send_header("Connection", "close")
                 self.end_headers()
-                while True:
-                    chunk = resp.read(4096)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
+                if blocked_ids and mode == "enforce":
+                    err_ev = json.dumps(
+                        {
+                            "choices": [{"index": 0, "delta": {}, "finish_reason": "content_filter"}],
+                            "error": {"type": "nevertwice_blocked", "rules": blocked_ids, "reasons": reasons},
+                        },
+                        ensure_ascii=False,
+                    )
+                    self.wfile.write(f"data: {err_ev}\n\ndata: [DONE]\n\n".encode("utf-8"))
+                else:
+                    self.wfile.write(raw_sse)
+                self.wfile.flush()
                 return
 
             resp_body = resp.read()

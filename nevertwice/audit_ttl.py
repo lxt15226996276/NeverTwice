@@ -26,23 +26,25 @@ def _count_recent_hits(ledger_dir, window_days, today):
     counts = collections.Counter()
     hits_path = os.path.join(ledger_dir, "hits.jsonl") if ledger_dir else ""
     if not hits_path or not os.path.exists(hits_path):
-        return counts
+        return counts, "MISSING_LEDGER"
     cutoff = today - datetime.timedelta(days=max(0, int(window_days)))
+    valid_in_window = 0
     with io.open(hits_path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
                 row = json.loads(line)
                 ts_date = datetime.date.fromisoformat(str(row.get("ts", ""))[:10])
-                if ts_date >= cutoff and row.get("rule"):
+                if cutoff <= ts_date <= today and row.get("rule"):
                     counts[row["rule"]] += 1
+                    valid_in_window += 1
             except Exception:
                 continue
-    return counts
+    return counts, ("OBSERVED" if valid_in_window > 0 else "EMPTY_LEDGER")
 
 
 def audit_rules(rules, ledger_dir="", today=None, window_days=90, latency_budget_ms=DEFAULT_LATENCY_BUDGET_MS):
     ref_day = today or datetime.date.today()
-    hit_counts = _count_recent_hits(ledger_dir, window_days, ref_day)
+    hit_counts, ledger_status = _count_recent_hits(ledger_dir, window_days, ref_day)
     items = []
     overdue = []
     due_soon = []
@@ -77,7 +79,8 @@ def audit_rules(rules, ledger_dir="", today=None, window_days=90, latency_budget
         max_ms, slow, worst_probe = rules_mod.benchmark_rule_latency(r, budget_ms=latency_budget_ms)
         if slow:
             slow_rules.append(r.id)
-        is_descaffold = (status == "OVERDUE") and (hits == 0)
+        # Distinguish missing/empty hit logs from genuinely observed zero hits (prevents false retirement signals).
+        is_descaffold = (status == "OVERDUE") and (hits == 0) and (ledger_status == "OBSERVED")
         if is_descaffold:
             de_scaffolding.append(r.id)
 
@@ -104,6 +107,8 @@ def audit_rules(rules, ledger_dir="", today=None, window_days=90, latency_budget
         "today": ref_day.isoformat(),
         "window_days": int(window_days),
         "latency_budget_ms": float(latency_budget_ms),
+        "ledger_status": ledger_status,
+        "total_window_hits": int(sum(hit_counts.values())),
         "total_rules": len(items),
         "ok_strict": ok_strict,
         "overdue": overdue,
@@ -119,7 +124,7 @@ def render_markdown(report):
     lines = [
         f"# NeverTwice Rule TTL & Latency Audit ({report['today']})",
         "",
-        f"- Active rules: **{report['total_rules']}** | Hit window: **{report['window_days']}d** | Regex budget: **{report['latency_budget_ms']}ms**",
+        f"- Active rules: **{report['total_rules']}** | Hit window: **{report['window_days']}d** ({report.get('ledger_status', 'OBSERVED')}) | Regex budget: **{report['latency_budget_ms']}ms**",
         f"- Overdue: **{len(report['overdue'])}** | Due soon (<=14d): **{len(report['due_soon'])}** | Missing metadata: **{len(report['missing_metadata'])}** | Slow regex: **{len(report['slow_rules'])}**",
         "",
         "| Rule | Action | Weakness | TTL (d) | Last Reviewed | Status | Hits | Max ms | De-scaffold? |",

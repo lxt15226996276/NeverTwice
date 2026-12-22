@@ -171,7 +171,9 @@ class Ledger:
         # W11 + Wave A: Never persist raw command/file fragments or sensitive session/model metadata to hits.jsonl.
         safe_diag = rules_mod.sanitize_diag_code(diag_code)
         row = {"ts": datetime.datetime.now().isoformat(timespec="seconds"), "client": ev.client, "event": ev.event,
-               "model": sanitize_meta_field(ev.model), "workspace": workspace, "rule": rule.id, "action": action,
+               "model": sanitize_meta_field(ev.model) or "unknown",
+               "thinking_tier": sanitize_meta_field(ev.thinking_tier),
+               "workspace": workspace, "rule": rule.id, "action": action,
                "session": hash_session_id(ev.session),
                "sample_sha1": hashlib.sha1(sample.encode("utf-8")).hexdigest()[:12], "sample_len": len(sample),
                "diag_code": safe_diag}

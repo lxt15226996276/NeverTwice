@@ -263,6 +263,7 @@ class Event:
     cwd: str = ""
     continuation: bool = False  # True = already inside a hook-forced continuation
     raw: dict = field(default_factory=dict)
+    thinking_tier: str = ""
 
 
 @dataclass
@@ -444,7 +445,26 @@ def _file_write_from(tool, args):
     return (fps[0] if fps else ""), fc
 
 
-def _make_event(client, event, tool, args, final_text="", model="", session="", cwd="", continuation=False, raw=None, cmd_override=None):
+ALLOWED_THINKING_TIERS = frozenset({
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "extra_high",
+    "max", "ultra", "persistent", "auto", "default",
+})
+
+
+def _extract_thinking_tier(evt):
+    """Extract thinking/reasoning tier from a strict closed allowlist (never persists free-text thinking prose)."""
+    if not isinstance(evt, dict):
+        return ""
+    for k in ("thinkingTier", "thinking_tier", "reasoning_effort", "reasoningEffort", "effort"):
+        val = evt.get(k)
+        if isinstance(val, str):
+            norm = val.strip().lower().replace("-", "_").replace(" ", "_")
+            if norm in ALLOWED_THINKING_TIERS:
+                return norm
+    return ""
+
+
+def _make_event(client, event, tool, args, final_text="", model="", session="", cwd="", continuation=False, raw=None, cmd_override=None, thinking_tier=""):
     cmd = _command_from(args, tool) if cmd_override is None else _strip_patch_blocks(cmd_override, tool)
     pairs = _file_write_pairs_from(tool, args, cmd_for_shell=cmd)
     fps = [p for p, _ in pairs if p]
@@ -452,8 +472,8 @@ def _make_event(client, event, tool, args, final_text="", model="", session="", 
     return Event(
         client, event, tool=tool, command=cmd,
         file_path=(fps[0] if fps else ""), file_content=fc, file_paths=fps, file_writes=pairs,
-        final_text=final_text, model=model, session=session, cwd=cwd,
-        continuation=continuation, raw=raw or {},
+        final_text=final_text, model=(model or "unknown"), session=session, cwd=cwd,
+        continuation=continuation, raw=raw or {}, thinking_tier=thinking_tier,
     )
 
 
@@ -514,7 +534,8 @@ class Antigravity(Adapter):
         final = _last_model_message_from_transcript(evt.get("transcriptPath")) if event == "Stop" else ""
         return _make_event(
             self.name, event, tool, args,
-            final_text=final, model=evt.get("modelName", ""), session=evt.get("conversationId", ""),
+            final_text=final, model=evt.get("modelName") or evt.get("model") or "unknown",
+            thinking_tier=_extract_thinking_tier(evt), session=evt.get("conversationId", ""),
             cwd=evt.get("cwd", ""), continuation=_continuation(evt), raw=evt,
         )
 
@@ -535,7 +556,8 @@ class Codex(Adapter):
         tool, args = evt.get("tool_name", ""), evt.get("tool_input")
         return _make_event(
             self.name, event, tool, args,
-            final_text=evt.get("last_assistant_message") or "", model=evt.get("model") or self.name,
+            final_text=evt.get("last_assistant_message") or "", model=evt.get("model") or "unknown",
+            thinking_tier=_extract_thinking_tier(evt),
             session=evt.get("session_id", ""), cwd=evt.get("cwd", ""),
             continuation=_continuation(evt), raw=evt,
         )
@@ -564,7 +586,8 @@ class ZCode(Adapter):
         return _make_event(
             self.name, event, tool, args,
             final_text=evt.get("responsePreview") or evt.get("last_assistant_message") or "",
-            model=evt.get("model") or "zcode", session=evt.get("sessionId", ""), cwd=evt.get("cwd", ""),
+            model=evt.get("model") or "unknown", thinking_tier=_extract_thinking_tier(evt),
+            session=evt.get("sessionId", ""), cwd=evt.get("cwd", ""),
             continuation=_continuation(evt), raw=evt,
         )
 
@@ -591,7 +614,8 @@ class Cursor(Adapter):
         final = evt.get("response") or evt.get("last_assistant_message") or evt.get("text") or ""
         return _make_event(
             self.name, event, tool, evt.get("tool_input") or evt,
-            final_text=final, model=evt.get("model") or "cursor",
+            final_text=final, model=evt.get("model") or "unknown",
+            thinking_tier=_extract_thinking_tier(evt),
             session=evt.get("conversation_id") or evt.get("session_id") or "",
             cwd=cwd, continuation=_continuation(evt), raw=evt, cmd_override=cmd_ov,
         )
@@ -618,7 +642,8 @@ class GeminiCLI(Adapter):
         final = evt.get("prompt_response") or evt.get("last_assistant_message") or ""
         return _make_event(
             self.name, event, tool, args,
-            final_text=final, model=evt.get("model") or "gemini-cli",
+            final_text=final, model=evt.get("model") or "unknown",
+            thinking_tier=_extract_thinking_tier(evt),
             session=evt.get("session_id", ""), cwd=evt.get("cwd", ""),
             continuation=_continuation(evt), raw=evt,
         )
@@ -640,7 +665,8 @@ class Copilot(Adapter):
         final = evt.get("response") or evt.get("last_assistant_message") or ""
         return _make_event(
             self.name, event, tool, args,
-            final_text=final, model=evt.get("model") or "copilot",
+            final_text=final, model=evt.get("model") or "unknown",
+            thinking_tier=_extract_thinking_tier(evt),
             session=evt.get("sessionId") or evt.get("session_id") or "",
             cwd=evt.get("cwd", ""), continuation=_continuation(evt), raw=evt,
         )
@@ -690,11 +716,16 @@ class GenericJsonAdapter(Adapter):
             file_paths=fps,
             file_writes=pairs,
             final_text=_dot_get(evt, s.get("final_text_path", "last_assistant_message")),
-            model=_dot_get(evt, s.get("model_path", "model")) or self.name,
+            model=_dot_get(evt, s.get("model_path", "model")) or "unknown",
             session=_dot_get(evt, s.get("session_path", "session_id")),
             cwd=_dot_get(evt, s.get("cwd_path", "cwd")),
             continuation=_continuation(evt),
             raw=evt,
+            thinking_tier=(
+                (lambda v: v if v in ALLOWED_THINKING_TIERS else "")(
+                    _dot_get(evt, s.get("thinking_tier_path", "")).strip().lower().replace("-", "_").replace(" ", "_")
+                ) or _extract_thinking_tier(evt)
+            ),
         )
 
     def render(self, ev, d):

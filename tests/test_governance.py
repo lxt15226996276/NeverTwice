@@ -70,7 +70,42 @@ class TestRuleGenealogyAndTtlAudit(unittest.TestCase):
             self.assertFalse(by_id["R-OVER-ACTIVE"]["de_scaffolding_candidate"])
             self.assertEqual(by_id["R-MISSING"]["status"], "MISSING_METADATA")
             self.assertFalse(rep["ok_strict"])
+            self.assertEqual(rep["ledger_status"], "OBSERVED")
             self.assertEqual(rep["de_scaffolding_candidates"], ["R-OVER-ZERO"])
+
+    def test_audit_ttl_missing_or_empty_ledger_never_flags_descaffolding(self):
+        r_over = rules_mod.parse_rule(_sample_rule(id="R-OVER-NO-LOG", last_reviewed="2026-01-01", review_ttl_days=90))
+        with tempfile.TemporaryDirectory() as tmp:
+            # Missing hits.jsonl -> MISSING_LEDGER, NOT a retirement candidate
+            rep_missing = audit_ttl.audit_rules(
+                [r_over], ledger_dir=os.path.join(tmp, "absent"), today=datetime.date(2026, 12, 21), window_days=90,
+            )
+            self.assertEqual(rep_missing["ledger_status"], "MISSING_LEDGER")
+            self.assertEqual(rep_missing["de_scaffolding_candidates"], [])
+            self.assertFalse(rep_missing["rules"][0]["de_scaffolding_candidate"])
+
+            # Existing empty hits.jsonl -> EMPTY_LEDGER, NOT a retirement candidate
+            empty_dir = os.path.join(tmp, "empty")
+            os.makedirs(empty_dir, exist_ok=True)
+            with open(os.path.join(empty_dir, "hits.jsonl"), "w", encoding="utf-8") as f:
+                f.write("")
+            rep_empty = audit_ttl.audit_rules(
+                [r_over], ledger_dir=empty_dir, today=datetime.date(2026, 12, 21), window_days=90,
+            )
+            self.assertEqual(rep_empty["ledger_status"], "EMPTY_LEDGER")
+            self.assertEqual(rep_empty["de_scaffolding_candidates"], [])
+            self.assertFalse(rep_empty["rules"][0]["de_scaffolding_candidate"])
+
+            # P2-04: Future-dated 2099 log entry MUST NOT mark ledger as OBSERVED on today=2026-12-21
+            fut_dir = os.path.join(tmp, "future")
+            os.makedirs(fut_dir, exist_ok=True)
+            with open(os.path.join(fut_dir, "hits.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"ts": "2099-01-01T00:00:00", "rule": "OTHER-RULE"}) + "\n")
+            rep_fut = audit_ttl.audit_rules(
+                [r_over], ledger_dir=fut_dir, today=datetime.date(2026, 12, 21), window_days=90,
+            )
+            self.assertEqual(rep_fut["ledger_status"], "EMPTY_LEDGER")
+            self.assertEqual(rep_fut["de_scaffolding_candidates"], [])
 
     def test_regex_latency_gate_catches_catastrophic_backtracking(self):
         # Deliberately catastrophic nested-quantifier regex `(a+)+$`

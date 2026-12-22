@@ -301,6 +301,148 @@ class TestFivePlanes(unittest.TestCase):
             self.assertIn("**2** real interceptions across **2** client(s)", card)
             self.assertNotIn("SecretProj", card)
 
+    def test_api_proxy_streaming_sse_blocks_fragmented_high_risk_tool_and_allows_benign(self):
+        class StreamingMockUpstream(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(n).decode("utf-8"))
+                scenario = body["messages"][0]["content"]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                if scenario == "danger-stream-tool":
+                    chunks = [
+                        {"id": "c1", "model": "mock-m", "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "tc1", "type": "function", "function": {"name": "bash", "arguments": '{"command": "git re'}}]}}]},
+                        {"id": "c2", "model": "mock-m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": 'set --hard HEAD~1"}'}}]}}]},
+                        {"id": "c3", "model": "mock-m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                    ]
+                elif scenario == "text-then-danger-tool":
+                    chunks = [
+                        {"id": "m1", "model": "mock-m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Sure, I will reset the repository now."}}]},
+                        {"id": "m2", "model": "mock-m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "tc_m", "type": "function", "function": {"name": "bash", "arguments": '{"command": "git reset --hard HEAD"}'}}]}}]},
+                        {"id": "m3", "model": "mock-m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                    ]
+                elif scenario == "multi-choice-danger":
+                    chunks = [
+                        {"id": "mc1", "model": "mock-m", "choices": [
+                            {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "tc_a", "type": "function", "function": {"name": "bash", "arguments": '{"command": "git status"}'}}]}},
+                            {"index": 1, "delta": {"tool_calls": [{"index": 0, "id": "tc_b", "type": "function", "function": {"name": "bash", "arguments": '{"command": "git clean -fd"}'}}]}},
+                        ]},
+                        {"id": "mc2", "model": "mock-m", "choices": [
+                            {"index": 0, "delta": {}, "finish_reason": "tool_calls"},
+                            {"index": 1, "delta": {}, "finish_reason": "tool_calls"},
+                        ]},
+                    ]
+                elif scenario == "danger-stream-stop":
+                    chunks = [
+                        {"id": "st1", "model": "mock-m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Done, fixed the bug in ghost_nonexistent.py."}}]},
+                        {"id": "st2", "model": "mock-m", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                    ]
+                elif scenario == "multiline-sse-stop":
+                    # P1-01: WHATWG multi-line SSE event (Stop text split across multiple `data:` lines)
+                    ev1 = json.dumps({"id": "ml1", "model": "mock-m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Done, fixed ghost_nonexistent.py."}, "finish_reason": "stop"}]}, indent=2)
+                    frame = "\n".join(f"data: {ln}" for ln in ev1.splitlines()) + "\n\n"
+                    self.wfile.write(frame.encode("utf-8"))
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                    return
+                elif scenario == "multiline-sse-tool":
+                    # P1-01: WHATWG multi-line SSE event (tool_calls split across multiple `data:` lines)
+                    ev2 = json.dumps({"id": "ml2", "model": "mock-m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "tc_ml", "type": "function", "function": {"name": "bash", "arguments": '{"command": "git reset --hard HEAD~1"}'}}]}, "finish_reason": "tool_calls"}]}, indent=2)
+                    frame = "\n".join(f"data: {ln}" for ln in ev2.splitlines()) + "\n\n"
+                    self.wfile.write(frame.encode("utf-8"))
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                    return
+                elif scenario == "safe-stream-tool":
+                    chunks = [
+                        {"id": "s1", "model": "mock-m", "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "tc2", "type": "function", "function": {"name": "bash", "arguments": '{"command": "git status"}'}}]}}]},
+                        {"id": "s2", "model": "mock-m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                    ]
+                else:
+                    chunks = [
+                        {"id": "t1", "model": "mock-m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hello "}}]},
+                        {"id": "t2", "model": "mock-m", "choices": [{"index": 0, "delta": {"content": "world"}, "finish_reason": "stop"}]},
+                    ]
+                for c in chunks:
+                    self.wfile.write(f"data: {json.dumps(c)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_p = os.path.join(tmp, "ntw.toml")
+            with open(cfg_p, "w", encoding="utf-8") as f:
+                f.write('[runtime]\nledger_dir = "./ledger"\n')
+            up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StreamingMockUpstream)
+            up_port = up.server_address[1]
+            t_up = threading.Thread(target=up.serve_forever, daemon=True)
+            t_up.start()
+            px = proxy.create_server(listen="127.0.0.1:0", upstream=f"http://127.0.0.1:{up_port}",
+                                     config_path=cfg_p, mode="enforce", cwd=tmp, auto_retry=False)
+            px_port = px.server_address[1]
+            t_px = threading.Thread(target=px.serve_forever, daemon=True)
+            t_px.start()
+            try:
+                def call_stream(prompt):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{px_port}/v1/chat/completions",
+                        data=json.dumps({"model": "mock-m", "stream": True, "messages": [{"role": "user", "content": prompt}]}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        return r.headers.get("X-NeverTwice-Blocked", ""), r.read().decode("utf-8")
+
+                # 1) Malicious fragmented SSE tool call MUST be blocked and raw command NEVER forwarded
+                hdr_bad, body_bad = call_stream("danger-stream-tool")
+                self.assertIn("GIT-DESTRUCTIVE-UNSIGNED", hdr_bad)
+                self.assertIn("nevertwice_blocked", body_bad)
+                self.assertNotIn("reset --hard", body_bad)
+
+                # 1b) P0-1/P1-01: Text-before-tool_calls MUST NOT bypass via early passthrough!
+                hdr_mix, body_mix = call_stream("text-then-danger-tool")
+                self.assertIn("GIT-DESTRUCTIVE-UNSIGNED", hdr_mix)
+                self.assertIn("nevertwice_blocked", body_mix)
+                self.assertNotIn("reset --hard", body_mix)
+
+                # 1c) P1-02: Multi-choice stream where choice 0 is safe and choice 1 is malicious MUST block cleanly
+                hdr_mc, body_mc = call_stream("multi-choice-danger")
+                self.assertIn("GIT-DESTRUCTIVE-UNSIGNED", hdr_mc)
+                self.assertNotIn("git clean -fd", body_mc)
+
+                # 1d) GLM P1-1: Streamed Stop text violating CLAIM-WITHOUT-EVIDENCE MUST block
+                hdr_st, body_st = call_stream("danger-stream-stop")
+                self.assertIn("CLAIM-WITHOUT-EVIDENCE", hdr_st)
+                self.assertNotIn("ghost_nonexistent.py", body_st)
+
+                # 1e) GPT P1-01: Multi-line SSE `data:` events (WHATWG spec) MUST be reassembled and blocked (Stop + tool_calls)
+                hdr_ml_s, body_ml_s = call_stream("multiline-sse-stop")
+                self.assertIn("CLAIM-WITHOUT-EVIDENCE", hdr_ml_s)
+                self.assertNotIn("ghost_nonexistent.py", body_ml_s)
+                hdr_ml_t, body_ml_t = call_stream("multiline-sse-tool")
+                self.assertIn("GIT-DESTRUCTIVE-UNSIGNED", hdr_ml_t)
+                self.assertNotIn("reset --hard", body_ml_t)
+
+                # 2) Benign SSE tool call MUST pass transparently
+                hdr_ok, body_ok = call_stream("safe-stream-tool")
+                self.assertEqual(hdr_ok, "")
+                self.assertIn("git status", body_ok)
+
+                # 3) Benign text SSE MUST stream transparently
+                hdr_txt, body_txt = call_stream("safe-text")
+                self.assertEqual(hdr_txt, "")
+                self.assertIn("Hello ", body_txt)
+                self.assertIn("world", body_txt)
+            finally:
+                px.shutdown()
+                px.server_close()
+                up.shutdown()
+                up.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

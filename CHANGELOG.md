@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.7 — 2026-12-22
+
+Streaming proxy hardening, tokenized uninstaller, and telemetry/TTL accuracy:
+
+- **Full SSE stream inspection (`nevertwice/proxy.py`, `tests/test_planes.py`)**: Buffered complete `/v1/chat/completions` SSE responses before forwarding, implemented WHATWG multi-line SSE event reassembly (`_iter_sse_chunks`), inspected all `choices` independently (closing text-before-`tool_calls`, multi-choice, multi-line SSE, and streamed `Stop` bypasses), and emitted OpenAI-compatible blocked SSE envelopes.
+- **Launcher-verified safe uninstaller (`nevertwice/install.py`, `nevertwice/cli.py`, `tests/test_install.py`)**: Added `ntw uninstall --client ... --target ... [--dry-run|--apply]` backed by exact argv tokenization (`_is_nevertwice_argv`), removing only verified NeverTwice hook/MCP entries while preserving co-grouped third-party hooks, lookalike scripts, BOM, and CRLF.
+- **Ledger observation & closed-allowlist telemetry (`nevertwice/audit_ttl.py`, `nevertwice/adapters.py`, `nevertwice/engine.py`)**: Distinguished `MISSING_LEDGER` / `EMPTY_LEDGER` from `OBSERVED` with upper-bound `<= today` window checks; added `"unknown"` model fallback, closed `ALLOWED_THINKING_TIERS` allowlist (preventing free-text leakage), and backward-compatible tail `Event.thinking_tier` (`selftest` 701/701, `unittest` 59/59).
+
 ## 0.2.6 — 2026-12-22
 
 Autonomous telemetry, grounded path hardening, and equivalence-verified Unity rule scoping:
