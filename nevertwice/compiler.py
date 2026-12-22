@@ -267,17 +267,42 @@ def render_target(secs, client, kdir_for_links, budget, fmt="markdown", target_s
     return text, core, know, demoted
 
 
+def _expected_knowledge_bytes(sec):
+    text = f"<!-- nevertwice knowledge: {sec['id']} | origin: {', '.join(sec['origin'])} -->\n" + sec["body"]
+    return text.encode("utf-8")
+
+
+def _norm_lf(data):
+    return data.replace(b"\r\n", b"\n")
+
+
+def _atomic_write_bytes(path, data):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp_path = f"{path}.ntw.tmp.{os.getpid()}"
+    with open(tmp_path, "wb") as f:
+        f.write(data)
+    os.replace(tmp_path, path)
+
+
+def _load_tiers_doc(c, base):
+    tf = expand(c.get("tiers_file", "./sources/tiers.toml"), base)
+    if os.path.exists(tf):
+        with open(tf, "rb") as f:
+            return tomllib.load(f)
+    return {}
+
+
 def build(cfg, c, apply=False):
     sdir = expand(c.get("sections_dir", "./sources/sections"), cfg.base_dir)
     kdir = expand(c.get("knowledge_dir", "./knowledge"), cfg.base_dir)
     stage = expand(c.get("staging_dir", "./staging"), cfg.base_dir)
     budget = int(float(c.get("budget_kb", 25)) * 1024)
     secs = resolve_tiers(read_sections(sdir), c, cfg.base_dir)
-    tf = expand(c.get("tiers_file", "./sources/tiers.toml"), cfg.base_dir)
-    pinned_core = set()
-    if os.path.exists(tf):
-        with open(tf, "rb") as f:
-            pinned_core = set(tomllib.load(f).get("core", []))
+    tiers_doc = _load_tiers_doc(c, cfg.base_dir)
+    pinned_core = set(tiers_doc.get("core", []))
+    allow_demote = tiers_doc.get("allow_demote")
+    strict_demote = bool(c.get("strict_demotions", False)) or (allow_demote is not None)
+    allowed_demote_set = set(allow_demote or [])
     for s in secs:
         s["_pinned"] = s["id"] in pinned_core
     mpath = os.path.join(os.path.dirname(sdir), "adopt-manifest.json")
@@ -286,6 +311,11 @@ def build(cfg, c, apply=False):
             manifest = json.load(mf)["targets"]
     else:
         manifest = {}
+    lock_path = os.path.join(os.path.dirname(sdir), "compile-lock.json")
+    prev_lock = {}
+    if os.path.exists(lock_path):
+        with io.open(lock_path, encoding="utf-8") as lf:
+            prev_lock = json.load(lf)
     out_root = kdir if apply else os.path.join(stage, "knowledge")
     link_dir = kdir.replace("\\", "/")
     results, emitted_knowledge = [], set()
@@ -307,11 +337,16 @@ def build(cfg, c, apply=False):
         landed |= {s["id"] for s in core} | {s["id"] for s in know}
     lost = [s["id"] for s in secs if s["tier"] != "drop" and s["id"] not in landed]
     over_budget = []
+    unapproved_demotions = []
     print(f"sections={len(secs)} knowledge_files={len(emitted_knowledge)} lost={len(lost)} budget={budget // 1024}KB")
     for t, path, final, core, know, demoted, existing in results:
         size = len(final.encode("utf-8"))
         if size > budget:
             over_budget.append((t["client"], size))
+        if strict_demote:
+            bad_dem = [d for d in demoted if d not in allowed_demote_set]
+            if bad_dem:
+                unapproved_demotions.append((t["client"], bad_dem))
         print(f"  [{t['client']}:{t.get('format', 'markdown')}] {path}: {len(existing)}B -> {size}B  core={len(core)} knowledge={len(know)}"
               f"{'  OVER BUDGET' if size > budget else ''}{'  demoted=' + ','.join(demoted) if demoted else ''}")
     if lost:
@@ -321,43 +356,120 @@ def build(cfg, c, apply=False):
     if over_budget:
         print("ABORTED (OVER BUDGET before write):", over_budget)
         return 1
-    os.makedirs(out_root, exist_ok=True)
-    for s in secs:
-        if s["id"] in emitted_knowledge:
-            with io.open(os.path.join(out_root, f"{s['id']}.md"), "w", encoding="utf-8", newline="\n") as f:
-                f.write(f"<!-- nevertwice knowledge: {s['id']} | origin: {', '.join(s['origin'])} -->\n" + s["body"])
+    if unapproved_demotions:
+        print("ABORTED (UNAPPROVED AUTO-DEMOTION before write):", unapproved_demotions)
+        return 5
+    sec_by_id = {s["id"]: s for s in secs}
     if not apply:
+        os.makedirs(out_root, exist_ok=True)
+        for sid in sorted(emitted_knowledge):
+            _atomic_write_bytes(os.path.join(out_root, f"{sid}.md"), _expected_knowledge_bytes(sec_by_id[sid]))
         os.makedirs(stage, exist_ok=True)
         for t, path, final, *_ in results:
             sp = os.path.join(stage, f"{t['client']}-{os.path.basename(path)}")
-            with io.open(sp, "w", encoding="utf-8", newline="\n") as sf:
-                sf.write(final)
+            _atomic_write_bytes(sp, final.encode("utf-8"))
         print(f"dry run -> {stage} (add --apply to write targets)")
         return 0
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    bdir = os.path.join(os.path.dirname(sdir), "backups", stamp)
-    os.makedirs(bdir, exist_ok=True)
+    # C0 Pre-flight checks BEFORE writing a single byte (target adopt check + live knowledge drift check)
     for t, path, final, core, know, demoted, existing in results:
         m = manifest.get(path)
         if existing and m and _sha(existing) != m["sha256"] and BEGIN not in existing.decode("utf-8-sig"):
             print(f"REFUSED: {path} changed since adopt (sha mismatch). Re-run `ntw compile adopt` first.")
             return 3
+    prev_know_lock = prev_lock.get("knowledge", {})
+    stage_kdir = os.path.join(stage, "knowledge")
+    know_drift = []
+    for sid in sorted(emitted_knowledge):
+        kpath = os.path.join(kdir, f"{sid}.md")
+        if not os.path.exists(kpath):
+            continue
+        live_norm = _norm_lf(_read_bytes(kpath))
+        exp_norm = _norm_lf(_expected_knowledge_bytes(sec_by_id[sid]))
+        if live_norm == exp_norm:
+            continue
+        live_sha = _sha(live_norm)
+        known_prev_shas = set()
+        if sid in prev_know_lock and prev_know_lock[sid].get("sha256"):
+            known_prev_shas.add(prev_know_lock[sid]["sha256"])
+        skp = os.path.join(stage_kdir, f"{sid}.md")
+        if os.path.exists(skp):
+            known_prev_shas.add(_sha(_norm_lf(_read_bytes(skp))))
+        if live_sha not in known_prev_shas:
+            know_drift.append((sid, len(live_norm), len(exp_norm)))
+    if know_drift:
+        print("REFUSED (LIVE KNOWLEDGE DRIFT before write — merge into sources/sections first):", know_drift)
+        return 4
+    # Full backup + same-volume atomic replace with rollback on mid-batch failure
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    bdir = os.path.join(os.path.dirname(sdir), "backups", stamp)
+    os.makedirs(bdir, exist_ok=True)
+    planned_writes = []
+    for sid in sorted(emitted_knowledge):
+        kpath = os.path.join(kdir, f"{sid}.md")
+        planned_writes.append((kpath, _expected_knowledge_bytes(sec_by_id[sid]), f"knowledge-{sid}.md"))
     for t, path, final, core, know, demoted, existing in results:
-        if existing:
-            shutil.copy2(path, os.path.join(bdir, f"{t['client']}-{os.path.basename(path)}"))
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         crlf = b"\r\n" in existing
-        data = final.replace("\n", "\r\n") if crlf else final
-        with open(path, "wb") as f:
-            f.write(data.encode("utf-8"))
+        data = (final.replace("\n", "\r\n") if crlf else final).encode("utf-8")
+        planned_writes.append((path, data, f"{t['client']}-{os.path.basename(path)}"))
+    backups_done = []
+    for dest, _, bak_name in planned_writes:
+        if os.path.exists(dest):
+            bpath = os.path.join(bdir, bak_name)
+            shutil.copy2(dest, bpath)
+            backups_done.append((dest, bpath, True))
+        else:
+            backups_done.append((dest, None, False))
+    written = []
+    try:
+        for (dest, data, _), (_, bpath, existed) in zip(planned_writes, backups_done):
+            _atomic_write_bytes(dest, data)
+            written.append((dest, bpath, existed))
+    except Exception as exc:
+        for dest, bpath, existed in reversed(written):
+            try:
+                if existed and bpath and os.path.exists(bpath):
+                    shutil.copy2(bpath, dest)
+                elif not existed and os.path.exists(dest):
+                    os.remove(dest)
+            except OSError:
+                pass
+        print(f"ABORTED (WRITE FAILED, ROLLED BACK {len(written)} FILE(S)): {exc}")
+        return 6
+    # Persist compile-lock.json after full batch succeeds
+    new_lock = {
+        "schema": "nevertwice-compile-lock-v1",
+        "built_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "knowledge": {
+            sid: {"bytes": len(_norm_lf(_expected_knowledge_bytes(sec_by_id[sid]))),
+                  "sha256": _sha(_norm_lf(_expected_knowledge_bytes(sec_by_id[sid])))}
+            for sid in sorted(emitted_knowledge)
+        },
+        "targets": {
+            t["client"]: {
+                "path": path,
+                "bytes": len(_read_bytes(path)),
+                "sha256": _sha(_norm_lf(_read_bytes(path))),
+                "core_ids": [s["id"] for s in core],
+                "knowledge_ids": [s["id"] for s in know],
+                "demoted_ids": list(demoted),
+            }
+            for t, path, final, core, know, demoted, existing in results
+        },
+    }
+    _atomic_write_bytes(lock_path, (json.dumps(new_lock, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     print(f"applied; backups in {bdir}")
     return 0
 
 
 def check(cfg, c):
+    sdir = expand(c.get("sections_dir", "./sources/sections"), cfg.base_dir)
     kdir = expand(c.get("knowledge_dir", "./knowledge"), cfg.base_dir)
     budget = int(float(c.get("budget_kb", 25)) * 1024)
+    sec_by_id = {}
+    if os.path.isdir(sdir):
+        sec_by_id = {s["id"]: s for s in read_sections(sdir)}
     bad = 0
+    seen_links = set()
     for t in c["targets"]:
         path = expand(t["path"], cfg.base_dir)
         text = _read_text(path, encoding="utf-8-sig")
@@ -369,7 +481,15 @@ def check(cfg, c):
         block = text[b_idx + len(BEGIN):e_idx] if well_formed else ""
         index = block.split("## 按需知识库", 1)[1] if "## 按需知识库" in block else ""
         links = re.findall(r"\| `([^`/\\]+\.md)` \|", index)
+        seen_links.update(links)
         dangling = [l for l in links if not os.path.exists(os.path.join(kdir, l))]
+        drifted = []
+        for l in links:
+            kp = os.path.join(kdir, l)
+            sid = l[:-3]
+            if os.path.exists(kp) and sid in sec_by_id:
+                if _norm_lf(_read_bytes(kp)) != _norm_lf(_expected_knowledge_bytes(sec_by_id[sid])):
+                    drifted.append(l)
         state = "ok"
         if b_cnt == 0 or e_cnt == 0:
             state, bad = "NO MARKERS", bad + 1
@@ -383,6 +503,8 @@ def check(cfg, c):
             state, bad = "OVER BUDGET", bad + 1
         elif dangling:
             state, bad = f"DANGLING {len(dangling)}", bad + 1
+        elif drifted:
+            state, bad = f"KNOWLEDGE_DRIFT {len(drifted)} ({','.join(drifted[:3])})", bad + 1
         print(f"  [{t['client']}] {path}: {size}B {state}; text outside markers: {outside} chars"
               f"{' (run adopt to absorb)' if well_formed and outside else ''}")
     return 1 if bad else 0

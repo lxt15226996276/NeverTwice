@@ -27,10 +27,11 @@ VALID_ACTIONS = {
     "stop": {"block", "warn"},
 }
 
+# W2-06: Only strong verifiable non-path evidence (explicit exit code with numeric status or >=7-hex hash)
+# may bypass path verification; bare words ("截图"/"日志"/"sha256") and bare counts ("1/1"/"999 passed") do NOT.
 NON_PATH_EVIDENCE_RE = re.compile(
-    r"exit\s*(?:code)?\s*[=:]?\s*-?\d|退出码|Command exited with code|sha-?256|"
-    r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b|截图|日志|"
-    r"\d+(?:\.\d+)?\s?(?:GB|MB|KB|G|M|ms|%)|测试.{0,8}\d+\s*(?:项|个|条)|\d+\s*passed|\d+/\d+",
+    r"exit\s*(?:code)?\s*[=:]?\s*-?\d|退出码\s*[=:]?\s*-?\d|Command exited with code\s*-?\d|"
+    r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b",
     re.I,
 )
 _EXT = r"(?:py|cs|md|json|jsonl|log|png|jpg|txt|toml|ya?ml|ts|tsx|js|jsx|html|css|unity|prefab|go|rs|java|cpp|h)"
@@ -125,8 +126,12 @@ class Rule:
             return False
         return bool(self.path_pattern or self.content_pattern)
 
-    def match_stop(self, message, cwd=""):
-        """True = message claims completion without verifiable evidence (or cites only missing paths)."""
+    def match_stop(self, message, cwd=None):
+        """True = message claims completion without verifiable evidence (or cites missing/unresolvable paths).
+
+        cwd=None: offline static-example check (selftest); cwd="" or str: runtime check where
+        missing cwd or any missing cited path blocks unless strong non-path evidence is present.
+        """
         if not message or len(message) < self.min_chars:
             return False
         stripped = self.negation.sub(" ", message) if self.negation else message
@@ -134,15 +139,30 @@ class Rule:
             return False
         if not self.evidence.search(message):
             return True
-        if self.verify_paths and cwd and os.path.isdir(cwd) and not NON_PATH_EVIDENCE_RE.search(message):
+        if self.verify_paths and cwd is not None:
+            has_strong = bool(NON_PATH_EVIDENCE_RE.search(message))
             cited = [p.rstrip(".,;:)]}，。；：）》") for p in CITED_PATH_RE.findall(message)]
             if cited:
-                any_real = any(
-                    os.path.exists(p if os.path.isabs(p) else os.path.join(cwd, p))
-                    for p in cited
-                )
-                if not any_real:
-                    return True
+                cwd_valid = bool(cwd and os.path.isdir(cwd))
+                if not cwd_valid:
+                    # Relative path cannot be grounded without a valid cwd
+                    has_rel = any(not os.path.isabs(p) for p in cited)
+                    if has_rel and not has_strong:
+                        return True
+                    # Absolute paths can still be verified directly
+                    abs_missing = [p for p in cited if os.path.isabs(p) and not os.path.exists(p)]
+                    if abs_missing and not has_strong:
+                        return True
+                else:
+                    missing = [
+                        p for p in cited
+                        if not os.path.exists(p if os.path.isabs(p) else os.path.join(cwd, p))
+                    ]
+                    # In a valid workspace, citing ANY nonexistent path blocks (prevents real+fake whitewashing)
+                    if missing:
+                        return True
+            elif not has_strong:
+                return True
         return False
 
     def matches(self, sample):
@@ -151,7 +171,7 @@ class Rule:
         if self.kind == "file_write":
             path, content = sample.split("::", 1) if "::" in sample else (sample, "")
             return self.match_file_write(path, content)
-        return self.match_stop(sample)
+        return self.match_stop(sample, cwd=None)
 
 
 def _normalize_write_path(file_path):

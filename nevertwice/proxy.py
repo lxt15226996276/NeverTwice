@@ -18,7 +18,7 @@ import os
 import urllib.error
 import urllib.request
 
-from .adapters import _command_from, _file_write_from
+from .adapters import _command_from, _file_write_pairs_from
 from .sdk import Guard
 
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
@@ -45,13 +45,14 @@ def inspect_chat_completion(guard, req_obj, resp_obj, cwd=""):
         for tc in tool_calls:
             fn = tc.get("function") or {}
             name, args = fn.get("name", ""), fn.get("arguments", "")
-            cmd = _command_from(args)
-            fp, fc = _file_write_from(name, args)
+            cmd = _command_from(args, name)
+            pairs = _file_write_pairs_from(name, args, cmd_for_shell=cmd)
             decs = []
             if cmd:
                 decs.append(guard.check_command(cmd, cwd=cwd, model=model))
-            if fp or fc:
-                decs.append(guard.check_file_write(fp, fc, cwd=cwd, model=model))
+            for fp, fc in pairs:
+                if fp or fc:
+                    decs.append(guard.check_file_write(fp, fc, cwd=cwd, model=model))
             bad = [d for d in decs if d.blocked]
             if bad:
                 text = "\n".join(d.text for d in bad)

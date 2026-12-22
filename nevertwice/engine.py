@@ -59,21 +59,32 @@ def evaluate(rules, ev, lang="auto"):
     if ev.event == "PreToolUse":
         if ev.command:
             hits += [r for r in rules if r.kind == "command" and r.applies_to(ev.client) and r.match_command(ev.command)]
-        raw_paths = list(ev.file_paths) if getattr(ev, "file_paths", None) else ([ev.file_path] if ev.file_path else [])
-        if raw_paths or ev.file_content:
-            cwd_clean = ev.cwd.rstrip("/\\")
-            eff_paths = [
-                f"{cwd_clean}/{p}"
-                if (cwd_clean and p and not os.path.isabs(p))
-                else p
-                for p in (raw_paths or [""])
+        cwd_clean = ev.cwd.rstrip("/\\")
+        raw_pairs = list(getattr(ev, "file_writes", None) or [])
+        if not raw_pairs:
+            raw_paths = list(ev.file_paths) if getattr(ev, "file_paths", None) else ([ev.file_path] if ev.file_path else [])
+            if raw_paths or ev.file_content:
+                raw_pairs = [(p, ev.file_content) for p in (raw_paths or [""])]
+        if ev.command and not any(m in (ev.tool or "").lower() for m in adapters.READONLY_TOOL_MARKERS):
+            seen_targets = {p for p, _ in raw_pairs}
+            for target in adapters.shell_write_targets(ev.command):
+                if target not in seen_targets:
+                    raw_pairs.append((target, ""))
+                    seen_targets.add(target)
+        if raw_pairs:
+            eff_pairs = [
+                (
+                    f"{cwd_clean}/{p}" if (cwd_clean and p and not os.path.isabs(p)) else p,
+                    body,
+                )
+                for p, body in raw_pairs
             ]
-            hits += [
-                r for r in rules
-                if r.kind == "file_write"
-                and r.applies_to(ev.client)
-                and any(r.match_file_write(ep, ev.file_content) for ep in eff_paths)
-            ]
+            seen_ids = {r.id for r in hits}
+            for r in rules:
+                if r.kind == "file_write" and r.applies_to(ev.client) and r.id not in seen_ids:
+                    if any(r.match_file_write(ep, eb) for ep, eb in eff_pairs):
+                        hits.append(r)
+                        seen_ids.add(r.id)
     elif ev.event == "Stop" and ev.final_text and not ev.continuation:
         hits = [r for r in rules if r.kind == "stop" and r.applies_to(ev.client) and r.match_stop(ev.final_text, ev.cwd)]
     if not hits:
@@ -130,15 +141,25 @@ class Ledger:
         except Exception:
             pass
 
-    def stop_recently_blocked(self, session):
+    @staticmethod
+    def _stop_key(session, rule_id="", fingerprint=""):
+        if rule_id and fingerprint:
+            return f"{session}::{rule_id}::{fingerprint}"
+        if fingerprint:
+            return f"{session}::{fingerprint}"
+        return session
+
+    def stop_recently_blocked(self, session, rule_id="", fingerprint=""):
         try:
             with open(self.stop_state, encoding="utf-8") as f:
                 state = json.load(f)
         except Exception:
             return False
-        return time.time() - state.get(session, 0) < STOP_COOLDOWN_SEC
+        key = self._stop_key(session, rule_id=rule_id, fingerprint=fingerprint)
+        ts = state.get(key, 0)
+        return time.time() - ts < STOP_COOLDOWN_SEC
 
-    def mark_stop_blocked(self, session):
+    def mark_stop_blocked(self, session, rule_id="", fingerprint=""):
         self._ensure()
         try:
             with open(self.stop_state, encoding="utf-8") as f:
@@ -147,11 +168,17 @@ class Ledger:
             state = {}
         now = time.time()
         state = {k: v for k, v in state.items() if now - v < 86400}
-        state[session] = now
+        key = self._stop_key(session, rule_id=rule_id, fingerprint=fingerprint)
+        state[key] = now
         tmp = self.stop_state + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f)
         os.replace(tmp, self.stop_state)
+
+
+def stop_evidence_fingerprint(text):
+    norm = " ".join((text or "").split())
+    return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:16]
 
 
 def neutral_render(client, event, custom_specs=None):
@@ -177,9 +204,15 @@ def run_hook(client, event, raw, cfg, rules=None):
     ev = ad.parse(event, evt)
     if rules is None:
         rules = rules_mod.load_files(cfg.pack_paths(), cfg.disabled)
-    if ev.event == "Stop" and ev.session and ledger.stop_recently_blocked(ev.session):
-        ev.continuation = True  # loop guard for clients without a continuation flag
-    d, hits = evaluate(rules, ev, lang=getattr(cfg, "lang", "auto"))
+    stop_fp = ""
+    eval_rules = rules
+    if ev.event == "Stop" and ev.session and ev.final_text and not ev.continuation:
+        stop_fp = stop_evidence_fingerprint(ev.final_text)
+        eval_rules = [
+            r for r in rules
+            if not (r.kind == "stop" and ledger.stop_recently_blocked(ev.session, rule_id=r.id, fingerprint=stop_fp))
+        ]
+    d, hits = evaluate(eval_rules, ev, lang=getattr(cfg, "lang", "auto"))
     ws = cfg.workspace_of(ev.cwd)
     for r in hits:
         try:
@@ -187,10 +220,12 @@ def run_hook(client, event, raw, cfg, rules=None):
         except Exception as le:
             ledger.error(f"ledger-record {type(le).__name__}: {le}")
     if d.kind == "block" and ev.session:
-        try:
-            ledger.mark_stop_blocked(ev.session)
-        except Exception as le:
-            ledger.error(f"ledger-stop-state {type(le).__name__}: {le}")
+        for r in hits:
+            if r.kind == "stop" and r.action == "block":
+                try:
+                    ledger.mark_stop_blocked(ev.session, rule_id=r.id, fingerprint=stop_fp)
+                except Exception as le:
+                    ledger.error(f"ledger-stop-state {type(le).__name__}: {le}")
     return ad.render(ev, d)
 
 

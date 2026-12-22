@@ -15,7 +15,7 @@ review_ttl_days = 180
 last_reviewed = "2026-12-21"
 claim = '(已|已经|都|全部|均|基本)(经)?(完成|修复|修好|搞定|落地|解决|跑通|实现)|(完成|修复|修好|搞定|解决|跑通)(了|啦)|(测试|验证|检查|编译|构建|验收)(已|均|全部|都)?(通过|过了)|(^|\n)\s*(全部)?(完成|搞定)[。！!]|\b(done|fixed|completed|resolved|all (tests )?pass(ed)?|works now)\b'
 negation = '(未|没有|没|尚未|还没|无法|不能|不算|待)(完成|修复|修好|通过|验证|解决|跑通)|(完成|通过)(后|时|前|即|会|就|与否|/)|not (yet )?(done|fixed|completed|verified)|is it done|如果.{0,10}(完成|通过)'
-evidence = '[A-Za-z]:[\\/][^\s`]+|(?:\.{1,2}/|/)[\w.-]+/[\w./-]+|\b[\w-]+\.(py|cs|md|json|jsonl|log|png|jpg|txt|toml|ya?ml|ts|js|html|css|unity|prefab)\b|exit\s*(code)?\s*[=:]?\s*-?\d|退出码|Command exited with code|sha-?256|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b|截图|日志|\d+(\.\d+)?\s?(GB|MB|KB|G|M|ms|%)|测试.{0,8}\d+\s*(项|个|条)|\d+\s*passed|\d+/\d+'
+evidence = '[A-Za-z]:[\\/][^\s`]+|(?:\.{1,2}/|/)[\w.-]+/[\w./-]+|\b[\w-]+\.(py|cs|md|json|jsonl|log|png|jpg|txt|toml|ya?ml|ts|js|html|css|unity|prefab)\b|exit\s*(code)?\s*[=:]?\s*-?\d|退出码\s*[=:]?\s*-?\d|Command exited with code\s*-?\d|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b'
 verify_paths = true
 min_chars = 4
 action = "block"

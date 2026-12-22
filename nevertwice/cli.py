@@ -89,6 +89,28 @@ def main(argv=None):
     au.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     au.add_argument("--strict", action="store_true", help="exit 1 if any rule is overdue, missing metadata, or slow")
 
+    pa = sub.add_parser("policy-audit", help="audit effective rules, config SHA-256, and mounted client hook configs")
+    pa.add_argument("--config")
+    pa.add_argument("--expected-rule", action="append", default=[], help="rule ID that must be active (repeatable)")
+    pa.add_argument("--expected-file", help="JSON or line-delimited manifest of expected rule IDs")
+    pa.add_argument("--hook", action="append", default=[], help="client hook JSON file to verify against --config (repeatable)")
+    pa.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    pa.add_argument("--strict", action="store_true", help="exit 1 on any missing rule, broken hook, or shadow config mismatch")
+
+    rs = sub.add_parser("raw-slice", help="deterministic >64KB raw-file slicer, JSON Schema Key Census, and parity verifier")
+    rs.add_argument("path", help="target file path")
+    rs.add_argument("--start", type=int, default=0, help="slice start byte offset")
+    rs.add_argument("--end", type=int, default=None, help="slice end byte offset (exclusive)")
+    rs.add_argument("--max-inline-bytes", type=int, default=65536, help="refuse full inline read above this byte size")
+    rs.add_argument("--max-slice-bytes", type=int, default=4096, help="maximum explicit slice byte length")
+    rs.add_argument("--allow-derived", action="store_true", help="allow full read of a registered derived bundle >64KB")
+    rs.add_argument("--allowlist", action="append", default=[], help="explicitly exempted derived-bundle filename/path")
+    rs.add_argument("--schema-census", action="store_true", help="run recursive JSON Schema Key Census")
+    rs.add_argument("--verify-parity", dest="verify_copy", help="verify byte-for-byte parity against a copy/transcript path")
+    rs.add_argument("--expected-sha256", help="verify full 64-hex SHA-256 of path")
+    rs.add_argument("--json", action="store_true", default=True, help="emit machine-readable JSON (default)")
+    rs.add_argument("--text", action="store_true", help="emit compact one-line status text")
+
     inv = sub.add_parser("inventory", help="extract pitfall ledgers into an index + matrix report")
     inv.add_argument("--config", required=True)
 
@@ -143,12 +165,15 @@ def main(argv=None):
         from . import adapters, engine, rules as rules_mod
         cfg = config_mod.load(a.config)
         rules = rules_mod.load_files(cfg.pack_paths(), cfg.disabled)
-        fp, fc, cmd = "", "", ""
+        fp, fc, cmd, pairs = "", "", "", []
         if a.file_write:
             fp, fc = a.text.split("::", 1) if "::" in a.text else (a.text, "")
+            pairs = [(fp, fc)]
         elif a.event == "PreToolUse":
             cmd = a.text
-        ev = adapters.Event(a.client, a.event, command=cmd, file_path=fp, file_content=fc,
+            pairs = [(t, "") for t in adapters.shell_write_targets(cmd)]
+        ev = adapters.Event(a.client, a.event, command=cmd, file_path=(fp or (pairs[0][0] if pairs else "")),
+                            file_content=fc, file_paths=[p for p, _ in pairs if p], file_writes=pairs,
                             final_text=a.text if a.event == "Stop" else "", cwd=a.cwd)
         d, hits = engine.evaluate(rules, ev, lang=a.lang or cfg.lang)
         print(d.kind, [r.id for r in hits])
@@ -166,6 +191,31 @@ def main(argv=None):
             as_json=a.json,
             strict=a.strict,
             latency_budget_ms=a.latency_ms,
+        )
+    if a.cmd == "policy-audit":
+        from . import audit_ttl
+        return audit_ttl.run_policy_audit(
+            config_mod.load(a.config),
+            expected_rules=a.expected_rule,
+            expected_file=a.expected_file,
+            hook_files=a.hook,
+            as_json=a.json,
+            strict=a.strict,
+        )
+    if a.cmd == "raw-slice":
+        from . import raw_slice
+        return raw_slice.run(
+            a.path,
+            start_byte=a.start,
+            end_byte=a.end,
+            max_inline_bytes=a.max_inline_bytes,
+            max_slice_bytes=a.max_slice_bytes,
+            allow_derived=a.allow_derived,
+            allowlist_paths=a.allowlist,
+            schema_census=a.schema_census,
+            verify_copy=a.verify_copy,
+            expected_sha256=a.expected_sha256,
+            as_json=not a.text,
         )
     if a.cmd == "inventory":
         from . import inventory

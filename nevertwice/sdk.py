@@ -51,9 +51,15 @@ class Guard:
         self.ledger = engine.Ledger(self.cfg.ledger_dir) if record_ledger else None
 
     def _eval(self, ev):
-        if ev.event == "Stop" and ev.session and self.ledger and self.ledger.stop_recently_blocked(ev.session):
-            ev.continuation = True
-        d, hits = engine.evaluate(self.rules, ev, lang=self.cfg.lang)
+        stop_fp = ""
+        eval_rules = self.rules
+        if ev.event == "Stop" and ev.session and ev.final_text and self.ledger and not ev.continuation:
+            stop_fp = engine.stop_evidence_fingerprint(ev.final_text)
+            eval_rules = [
+                r for r in self.rules
+                if not (r.kind == "stop" and self.ledger.stop_recently_blocked(ev.session, rule_id=r.id, fingerprint=stop_fp))
+            ]
+        d, hits = engine.evaluate(eval_rules, ev, lang=self.cfg.lang)
         if self.ledger and hits:
             ws = self.cfg.workspace_of(ev.cwd)
             for r in hits:
@@ -62,10 +68,12 @@ class Guard:
                 except Exception as le:
                     self.ledger.error(f"sdk-ledger {type(le).__name__}: {le}")
             if d.kind == "block" and ev.session:
-                try:
-                    self.ledger.mark_stop_blocked(ev.session)
-                except Exception as le:
-                    self.ledger.error(f"sdk-stop-state {type(le).__name__}: {le}")
+                for r in hits:
+                    if r.kind == "stop" and r.action == "block":
+                        try:
+                            self.ledger.mark_stop_blocked(ev.session, rule_id=r.id, fingerprint=stop_fp)
+                        except Exception as le:
+                            self.ledger.error(f"sdk-stop-state {type(le).__name__}: {le}")
         return d
 
     def check_command(self, command, cwd="", session="", model=""):

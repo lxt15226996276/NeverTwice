@@ -284,6 +284,82 @@ class TestCompiler(unittest.TestCase):
             baks = glob.glob(os.path.join(tmp, "sources", "backups", "adopt-*", "0005-legacy-hand-note.md"))
             self.assertEqual(len(baks), 1)
 
+    def test_c0_live_knowledge_drift_refused_before_first_write_and_caught_by_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, c, codex_path, zcode_path = _make_config(tmp, budget_kb=4, core_max_bytes=200)
+            sdir = os.path.join(tmp, "sources", "sections")
+            os.makedirs(sdir, exist_ok=True)
+            compiler.write_section(sdir, {
+                "id": "core-one", "title": "Core One", "tier": "core",
+                "clients": ["codex", "zcode"], "summary": "Short core",
+                "order": 10, "origin": ["codex", "zcode"],
+                "body": "## Core One\n\nKeep checks green.\n",
+            })
+            compiler.write_section(sdir, {
+                "id": "pitfalls", "title": "Pitfalls", "tier": "knowledge",
+                "clients": ["codex", "zcode"], "summary": "Pitfall catalog",
+                "order": 20, "origin": ["codex", "zcode"],
+                "body": "## Pitfalls\n\n- K-001 original line.\n",
+            })
+            with open(os.path.join(tmp, "sources", "tiers.toml"), "w", encoding="utf-8") as f:
+                f.write('core = ["core-one"]\nknowledge = ["pitfalls"]\ndrop = []\nallow_demote = []\n')
+
+            rc, _ = _quiet(compiler.build, cfg, c, apply=True)
+            self.assertEqual(rc, 0)
+            rc, _ = _quiet(compiler.check, cfg, c)
+            self.assertEqual(rc, 0)
+
+            kfile = os.path.join(tmp, "knowledge", "pitfalls.md")
+            with open(kfile, "a", encoding="utf-8", newline="\n") as f:
+                f.write("- K-1221 unmerged live tail line.\n")
+            k_sha_before = compiler._sha(compiler._read_bytes(kfile))
+            codex_sha_before = compiler._sha(compiler._read_bytes(codex_path))
+
+            # C0 check must fail on unmerged knowledge drift
+            rc, chk_out = _quiet(compiler.check, cfg, c)
+            self.assertEqual(rc, 1)
+            self.assertIn("KNOWLEDGE_DRIFT", chk_out)
+
+            # C0 apply must refuse BEFORE writing a single byte, preserving all old hashes
+            rc, app_out = _quiet(compiler.build, cfg, c, apply=True)
+            self.assertEqual(rc, 4)
+            self.assertIn("LIVE KNOWLEDGE DRIFT", app_out)
+            self.assertEqual(compiler._sha(compiler._read_bytes(kfile)), k_sha_before)
+            self.assertEqual(compiler._sha(compiler._read_bytes(codex_path)), codex_sha_before)
+
+            # After merging tail into source, apply and check succeed cleanly
+            src_file = os.path.join(sdir, "0020-pitfalls.md")
+            with open(src_file, "a", encoding="utf-8", newline="\n") as f:
+                f.write("- K-1221 unmerged live tail line.\n")
+            rc, _ = _quiet(compiler.build, cfg, c, apply=True)
+            self.assertEqual(rc, 0)
+            rc, _ = _quiet(compiler.check, cfg, c)
+            self.assertEqual(rc, 0)
+
+    def test_unapproved_auto_demotion_aborts_before_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, c, codex_path, zcode_path = _make_config(tmp, budget_kb=0.6, core_max_bytes=1200)
+            sdir = os.path.join(tmp, "sources", "sections")
+            os.makedirs(sdir, exist_ok=True)
+            compiler.write_section(sdir, {
+                "id": "pinned-a", "title": "Pinned A", "tier": "core",
+                "clients": ["codex", "zcode"], "summary": "Pinned",
+                "order": 10, "origin": ["codex", "zcode"],
+                "body": "## Pinned A\n\n" + ("A" * 200) + "\n",
+            })
+            compiler.write_section(sdir, {
+                "id": "auto-b", "title": "Auto B", "tier": "auto",
+                "clients": ["codex", "zcode"], "summary": "Auto B",
+                "order": 20, "origin": ["codex", "zcode"],
+                "body": "## Auto B\n\n" + ("B" * 350) + "\n",
+            })
+            with open(os.path.join(tmp, "sources", "tiers.toml"), "w", encoding="utf-8") as f:
+                f.write('core = ["pinned-a"]\nknowledge = []\ndrop = []\nallow_demote = []\n')
+            rc, out = _quiet(compiler.build, cfg, c, apply=True)
+            self.assertEqual(rc, 5)
+            self.assertIn("UNAPPROVED AUTO-DEMOTION", out)
+            self.assertFalse(os.path.exists(codex_path))
+
 
 if __name__ == "__main__":
     unittest.main()
