@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.6 — 2026-12-22
+
+Autonomous telemetry, grounded path hardening, and equivalence-verified Unity rule scoping:
+
+- **Grounded path & Markdown URI extraction (`rules.py`, `evidence.toml`, `tests/test_evidence_paths.py`)**: Replaced regex path patchwork with a balanced-parenthesis Markdown link extractor and post-extraction percent-decoding, fixing `file:///D:/...` phantom-drive false positives and CJK punctuation swallowing while closing percent-encoded space and parenthesis prefix truncation bypasses.
+- **Zero-plaintext telemetry, opaque stop-state & neutral triage (`engine.py`, `report.py`, `cli.py`)**: Added closed-set `diag_code` (`UNKNOWN` fallback), salted session hashing (`s_<12-hex>`), high-entropy metadata redaction (preserving real model slugs), and automatic zero-plaintext migration of legacy `stop-state.json` entries to opaque `k_<24-hex>` / `legacy_<24-hex>` keys; removed naive `PROMOTE_WARN_AT = 3` (`warn -> deny`) auto-promotion and upgraded `ntw report --json [--strict]` to combine `hits.jsonl` + `errors.log` with action-bucket separation and neutral triage signals (`WARN_CLUSTER`, `CARRY_GAP`, `HOOK_TIMEOUT`, `auto_action="none"`).
+- **Equivalence-verified `UNITY-PROCESS-CMDLINE-ECHO` scoping (`rulepacks/unity.toml`, `tests/test_rules.py`)**: Eliminates false positives on single-query exact non-Unity process monitors (`rclone.exe`, `compact.exe`, etc.) while closing cross-line pipe/assignment/CRLF/backtick queries, wildcard/full-object dumpers (`Select-Object *`, `Format-List *`, `CommandL*`, `ConvertTo-Json/Csv/Xml/Html`, `Export-Csv/Clixml`), `Tee-Object`/`-OutVariable`, and structurally removing the fragile `Select-String -Quiet` exemption (`selftest` 701/701, `unittest` 54/54).
+
+## 0.2.5 — 2026-12-22
+
+- **Multi-file `ApplyPatch` pairing, 12 shell write vectors, live `policy-audit`, strict Stop verification & `>64KB` raw slicing**: Paired per-file patch diffs, hardened `shell_write_targets()`, added `ntw policy-audit --strict`, `(session, rule, fingerprint)` Stop cooldowns, and deterministic `ntw raw-slice` schema census + byte-parity verification.
+
 ## 0.2.4 — 2026-12-21
 
 Long-term anti-bloat governance and synchronous fast-gate resilience:

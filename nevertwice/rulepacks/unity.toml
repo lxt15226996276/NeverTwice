@@ -9,11 +9,34 @@ source = "real incident: process listing leaked launcher access arguments into t
 born_from_case = "CASE-CMDLINE-CRED-ECHO-01"
 target_weakness = "process-cmdline-secret-echo"
 review_ttl_days = 365
-last_reviewed = "2026-12-21"
-pattern = '(Win32_Process|wmic\s+process|Get-Process)[^\n]*CommandLine'
-unless = '-match|Select-String|-like|\.Contains\('
+last_reviewed = "2026-12-22"
+pattern = '''(?s)\A(?=.*(?:Win32_Process|wmic\s+process|Get-Process))(?!(?:(?!.*(?:Win32_Process|wmic\s+process|Get-Process).*(?:Win32_Process|wmic\s+process|Get-Process))(?!.*(?:unity|-OutVariable\b|-ov\b|\bTee-Object\b))(?=.*(?:Win32_Process[^|\n#;'"`]*(?:-Filter\s+"Name\s*=\s*'[A-Za-z0-9][A-Za-z0-9._-]*\.exe'"|-Filter\s+'Name\s*=\s*"[A-Za-z0-9][A-Za-z0-9._-]*\.exe"'|\|\s*(?:Where-Object|where|\?)\s*\{\s*\$_\.Name\s*-eq\s*['"][A-Za-z0-9][A-Za-z0-9._-]*\.exe['"]\s*\})|wmic\s+process\s+where\s+"name\s*=\s*'[A-Za-z0-9][A-Za-z0-9._-]*\.exe'"|wmic\s+process\s+where\s+'name\s*=\s*"[A-Za-z0-9][A-Za-z0-9._-]*\.exe"'|Get-Process\s+(?:-Name\s+)?['"]?[A-Za-z0-9][A-Za-z0-9._-]*['"]?(?=\s*\|)))))(?!(?:(?!.*(?:(?:Select(?:-Object)?|Format-(?:List|Table|Custom)|\bfl\b|\bft\b)[^\n;|]*(?:\*|\bCommand[A-Za-z]*\*)|\bConvertTo-(?:Json|Csv|Xml|Html)\b|\bExport-(?:Csv|Clixml)\b|\bTee-Object\b|-OutVariable\b|-ov\b))(?:(?:(?!\bCommandLine\b).)*\bCommandLine\b\s*(?:-match|-like|\.Contains\())*(?:(?!\bCommandLine\b).)*\Z)).*?(?:Win32_Process|wmic\s+process|Get-Process).*?(?:\bCommandLine\b|(?:Select(?:-Object)?|Format-(?:List|Table|Custom)|\bfl\b|\bft\b)[^\n;|]*(?:\*|\bCommand[A-Za-z]*\*)|\bConvertTo-(?:Json|Csv|Xml|Html)\b|\bExport-(?:Csv|Clixml)\b)'''
 action = "warn"
 fix = "在命令内部匹配 -projectPath，只回显 PID、是否匹配、窗口状态三项，不要打印 CommandLine 原文。"
 fix_en = "Match `-projectPath` inside the command filter and project only PID, match boolean, and window status — never print raw CommandLine."
-counterexamples = ["Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Select ProcessId,CommandLine"]
-negatives = ["Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'projectPath' } | Select ProcessId", "Get-Process Unity"]
+counterexamples = [
+  "Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Select ProcessId,CommandLine",
+  "Get-CimInstance Win32_Process | Select ProcessId,CommandLine",
+  "Get-CimInstance Win32_Process -Filter \"ProcessId = 21500\" | Select-Object ProcessId,CommandLine",
+  "Get-CimInstance Win32_Process -Filter \"Name='rclone.exe' OR Name='Unity.exe'\" | Select ProcessId,CommandLine",
+  "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Where-Object { $_.CommandLine -match 'projectPath' } | Select ProcessId,CommandLine",
+  "Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Select-Object -ExpandProperty CommandLine | Select-String -Pattern \"projectPath\"",
+  "Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Select-Object CommandLine | Select-String -Pattern projectPath -Quiet:$false",
+  "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Select-Object -ExpandProperty CommandLine | Select-String -Pattern '-Quiet|projectPath'",
+  "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Select-Object -ExpandProperty CommandLine | Select-String -Pattern \"x`\" -Quiet|projectPath\"",
+  "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Where-Object { $_.CommandLine -match 'MyProj' } | Format-List *",
+  "Get-CimInstance Win32_Process | Select-Object *",
+  "Get-CimInstance Win32_Process | Select-Object ProcessId,CommandL*",
+  "Get-CimInstance Win32_Process | ConvertTo-Html",
+  "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" |\n  Select-Object ProcessId,CommandLine",
+  "Get-Process -IncludeUserName | Select Id,CommandLine",
+  "Get-CimInstance Win32_Process | Tee-Object -Variable all | Where-Object { $_.Name -eq 'rclone.exe' } | Select ProcessId; $all.CommandLine",
+  "Get-CimInstance Win32_Process -OutVariable all | Where-Object { $_.Name -eq 'rclone.exe' } | Select ProcessId; $all.CommandLine",
+  "Get-CimInstance Win32_Process -Filter \"Name='rclone.exe'\" | Select CommandLine; Get-CimInstance Win32_Process | Select CommandLine",
+]
+negatives = [
+  "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'projectPath' } | Select ProcessId",
+  "Get-Process Unity",
+  "Get-CimInstance Win32_Process -Filter \"Name='compact.exe'\" | ForEach-Object { [pscustomobject]@{PID=$_.ProcessId; Cmd=$_.CommandLine} }",
+  "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'rclone.exe' } | ForEach-Object { \"PID=$($_.ProcessId) $($_.CommandLine -replace '.*rclone\\.exe','rclone')\" }",
+]

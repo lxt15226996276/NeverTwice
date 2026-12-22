@@ -236,6 +236,67 @@ class TestRules(unittest.TestCase):
             self.assertEqual(json.loads(out4)["hookSpecificOutput"]["permissionDecision"], "deny")
             self.assertIn("GIT-DESTRUCTIVE-UNSIGNED", out4)
 
+    def test_unity_process_cmdline_scope_equivalence(self):
+        loaded = rules_mod.load_files([os.path.join(config_mod.BUILTIN_PACKS, "unity.toml")])
+        rule = {r.id: r for r in loaded}["UNITY-PROCESS-CMDLINE-ECHO"]
+        accidents = [
+            "Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Select ProcessId,CommandLine",
+            "Get-CimInstance Win32_Process | Select ProcessId,CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"ProcessId = 21500\" | Select-Object ProcessId,CommandLine",
+            "wmic process where \"name='Unity.exe'\" get ProcessId,CommandLine",
+            "wmic process get ProcessId,CommandLine",
+            "Get-Process Unity | Select Id,CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"Name='rclone.exe' OR Name='Unity.exe'\" | Select ProcessId,CommandLine",
+            "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'rclone.exe' -or $_.Name -eq 'Unity.exe' } | Select ProcessId,CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"Name!='rclone.exe'\" | Select ProcessId,CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"Name LIKE '%'\" | Select ProcessId,CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Where-Object { $_.CommandLine -match 'projectPath' } | Select ProcessId,CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Select-Object -ExpandProperty CommandLine | Select-String -Pattern \"projectPath\"",
+            "Get-CimInstance Win32_Process -Filter \"Name='rclone.exe'\" | Select CommandLine; Get-CimInstance Win32_Process | Select CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"Name='rclone.exe'\" | Select CommandLine\nGet-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Select ProcessId,CommandLine",
+            "Get-Process -IncludeUserName | Select Id,CommandLine",
+            "Get-Process node,Unity | Select Id,CommandLine",
+            "Get-CimInstance Win32_Process | Tee-Object -Variable all | Where-Object { $_.Name -eq 'rclone.exe' } | Select ProcessId; $all.CommandLine",
+            "Get-CimInstance Win32_Process -OutVariable all | Where-Object { $_.Name -eq 'rclone.exe' } | Select ProcessId; $all.CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | ForEach-Object { @{PID=$_.ProcessId; Cmd=$_.CommandLine} }",
+            "Get-CimInstance Win32_Process | Select CommandLine # -Filter \"Name='rclone.exe'\"",
+            "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" |\n  Select-Object ProcessId,CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" |\r\n  Select-Object ProcessId,CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" `\n  | Select-Object ProcessId,CommandLine",
+            "$p = Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\"\n$p.CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Where-Object { $_.CommandLine -match 'MyProj' } | Format-List *",
+            "Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Select-Object CommandLine | Select-String -Pattern projectPath -Quiet:$false",
+            "Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Select-Object CommandLine | Select-String -Pattern projectPath; echo -Quiet",
+            "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Select-Object -ExpandProperty CommandLine | Select-String -Pattern '-Quiet|projectPath'",
+            "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Select-Object -ExpandProperty CommandLine | Select-String -Pattern \"x`\" -Quiet|projectPath\"",
+            "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | Select-Object -ExpandProperty CommandLine | Select-String -Pattern \"projectPath\" # -Quiet",
+            "Get-CimInstance Win32_Process -Filter \"ProcessId>0\" -ComputerName '-Filter \"Name=\\'rclone.exe\\'\"' | Select CommandLine",
+            "Get-CimInstance Win32_Process | Select-Object *",
+            "Get-CimInstance Win32_Process | Format-List *",
+            "Get-CimInstance Win32_Process | Select-Object ProcessId,CommandL*",
+            "Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | ConvertTo-Json",
+            "Get-CimInstance Win32_Process | ConvertTo-Html",
+        ]
+        for cmd in accidents:
+            self.assertTrue(rule.matches(cmd), f"Accident sample MUST trigger warn: {cmd}")
+
+        legit = [
+            "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'projectPath' } | Select ProcessId",
+            "Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Where-Object { $_.CommandLine -like '*MyProj*' } | Select ProcessId",
+            "Get-CimInstance Win32_Process -Filter \"name='Unity.exe'\" | Where-Object { $_.CommandLine.Contains('MyProj') } | Select ProcessId",
+            "Get-Process Unity",
+            "Get-CimInstance Win32_Process -Filter \"Name='compact.exe'\" | ForEach-Object { [pscustomobject]@{PID=$_.ProcessId; Cmd=$_.CommandLine} }",
+            "Get-CimInstance Win32_Process -Filter \"Name='codexhost.exe'\" | Select ProcessId,CommandLine",
+            "$env:CODEXHOST_CLI_NODE_PATH = \"D:\\Program Files\\Nodejs\\node.exe\"\n$rc = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'rclone.exe' } | ForEach-Object { \"PID=$($_.ProcessId) $($_.CommandLine -replace '.*rclone\\.exe','rclone')\" })",
+            "wmic process where \"name='node.exe'\" get ProcessId,CommandLine",
+            "Get-Process -Name node | Select Id,CommandLine",
+        ]
+        for cmd in legit:
+            self.assertFalse(rule.matches(cmd), f"Legitimate non-Unity/filter-only sample MUST NOT warn: {cmd}")
+
+        ms, exceeded, _ = rules_mod.benchmark_rule_latency(rule)
+        self.assertFalse(exceeded, f"Latency firewall exceeded: {ms}ms")
+
 
 if __name__ == "__main__":
     unittest.main()
