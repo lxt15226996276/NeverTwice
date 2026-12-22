@@ -15,7 +15,33 @@ import posixpath
 import re
 import time
 import tomllib
+import urllib.parse
 from dataclasses import dataclass, field
+
+# Closed-set diagnostic codes persisted to hits.jsonl (zero raw text / zero secrets).
+DIAG_COMMAND_MATCH = "command_match"
+DIAG_FILE_WRITE_MATCH = "file_write_match"
+DIAG_NO_EVIDENCE = "no_evidence_pattern"
+DIAG_RELATIVE_PATH_NO_CWD = "relative_path_no_cwd"
+DIAG_MISSING_ABS_PATH_NO_CWD = "missing_abs_path_no_cwd"
+DIAG_MISSING_CITED_PATH = "missing_cited_path"
+DIAG_NO_STRONG_NON_PATH_EVIDENCE = "no_strong_non_path_evidence"
+DIAG_UNKNOWN = "UNKNOWN"
+VALID_DIAG_CODES = frozenset({
+    DIAG_COMMAND_MATCH,
+    DIAG_FILE_WRITE_MATCH,
+    DIAG_NO_EVIDENCE,
+    DIAG_RELATIVE_PATH_NO_CWD,
+    DIAG_MISSING_ABS_PATH_NO_CWD,
+    DIAG_MISSING_CITED_PATH,
+    DIAG_NO_STRONG_NON_PATH_EVIDENCE,
+    DIAG_UNKNOWN,
+})
+
+
+def sanitize_diag_code(raw):
+    val = str(raw or "").strip()
+    return val if val in VALID_DIAG_CODES else DIAG_UNKNOWN
 
 QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 DOTGIT_SHORTNAME_RE = re.compile(r"^git~\d+$", re.I)
@@ -35,10 +61,131 @@ NON_PATH_EVIDENCE_RE = re.compile(
     re.I,
 )
 _EXT = r"(?:py|cs|md|json|jsonl|log|png|jpg|txt|toml|ya?ml|ts|tsx|js|jsx|html|css|unity|prefab|go|rs|java|cpp|h)"
-CITED_PATH_RE = re.compile(
-    rf"(?:[A-Za-z]:[\\/][^\s`'\"<>|*?]+|(?:\.{{1,2}}/)?[\w.-]+(?:/[\w.-]+)+\.{_EXT}\b|\b[\w-]+\.{_EXT}\b)",
-    re.I,
-)
+_CJK_PUNCT = r"、，。；：！？（）【】《》“”‘’"
+_TOKEN_SPLIT_RE = re.compile(rf"[\s`'\"<>|*?\[\]{{}},;{_CJK_PUNCT}]+")
+_LINE_FRAG_RE = re.compile(r"#L\d+(?:-L?\d+)?$", re.I)
+_LINE_COLON_RE = re.compile(r":\d+(?::\d+)?$")
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_HAS_EXT_RE = re.compile(rf"\.{_EXT}(?:$|[#:%)\s]|%20)", re.I)
+_ANY_FILE_EXT_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,5}(?:$|[#:%)\s])")
+
+
+def _strip_unmatched_parens(token):
+    t = token
+    while t.startswith("(") and t.endswith(")"):
+        # Only unwrap if the outer parens match each other (not `(a)(b)`).
+        depth = 0
+        wraps = True
+        for idx, ch in enumerate(t):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx < len(t) - 1:
+                    wraps = False
+                    break
+        if wraps and depth == 0:
+            t = t[1:-1]
+        else:
+            break
+    while t.endswith(")") and t.count(")") > t.count("("):
+        t = t[:-1]
+    while t.startswith("(") and t.count("(") > t.count(")"):
+        t = t[1:]
+    return t
+
+
+def _decode_link_target(raw_target):
+    t = (raw_target or "").strip().strip("<>")
+    if not t:
+        return None
+    low = t.lower()
+    if low.startswith(("http://", "https://", "mailto:", "#")):
+        return None
+    if low.startswith("file:///") and len(t) > 10 and t[8].isalpha() and t[9] == ":":
+        body = _LINE_FRAG_RE.sub("", t[8:])
+        return urllib.parse.unquote(body)
+    if low.startswith("file://") and len(t) > 7 and t[7] == "/":
+        body = _LINE_FRAG_RE.sub("", t[7:])
+        return urllib.parse.unquote(body)
+    body = _LINE_FRAG_RE.sub("", t)
+    decoded = urllib.parse.unquote(body)
+    if _WIN_DRIVE_RE.match(decoded) or decoded.startswith(("/", "./", "../")) or "/" in decoded or _HAS_EXT_RE.search(decoded) or _ANY_FILE_EXT_RE.search(decoded):
+        return decoded
+    return None
+
+
+def _extract_balanced_md_links(text):
+    """Extract `[label](target)` pairs with balanced parentheses in `target` (supports `name(1).md`)."""
+    out = []
+    out_text = []
+    n = len(text)
+    i = 0
+    while i < n:
+        if text[i] == "[":
+            close_b = text.find("]", i + 1)
+            if close_b != -1 and "\n" not in text[i:close_b] and close_b + 1 < n and text[close_b + 1] == "(":
+                j = close_b + 2
+                depth = 1
+                while j < n and depth > 0 and text[j] != "\n":
+                    if text[j] == "(":
+                        depth += 1
+                    elif text[j] == ")":
+                        depth -= 1
+                    j += 1
+                if depth == 0:
+                    target = text[close_b + 2:j - 1]
+                    decoded = _decode_link_target(target)
+                    if decoded:
+                        out.append(decoded)
+                        out_text.append(" ")
+                        i = j
+                        continue
+        out_text.append(text[i])
+        i += 1
+    return out, "".join(out_text)
+
+
+def extract_cited_paths(message):
+    """Extract cited filesystem paths from prose/Markdown without truncation or percent-decode bypasses."""
+    text = message or ""
+    extracted, work = _extract_balanced_md_links(text)
+
+    for raw_tok in _TOKEN_SPLIT_RE.split(work):
+        if not raw_tok:
+            continue
+        tok = _strip_unmatched_parens(raw_tok.rstrip(".,;:"))
+        if not tok:
+            continue
+        low = tok.lower()
+        if low.startswith(("http://", "https://", "mailto:")):
+            continue
+        if low.startswith("file:///") and len(tok) > 10 and tok[8].isalpha() and tok[9] == ":":
+            extracted.append(urllib.parse.unquote(_LINE_FRAG_RE.sub("", tok[8:])))
+            continue
+        if low.startswith("file://") and len(tok) > 7 and tok[7] == "/":
+            extracted.append(urllib.parse.unquote(_LINE_FRAG_RE.sub("", tok[7:])))
+            continue
+        if _WIN_DRIVE_RE.match(tok):
+            cleaned = _LINE_FRAG_RE.sub("", tok)
+            extracted.append(urllib.parse.unquote(cleaned) if "%" in cleaned else cleaned)
+            continue
+        # Relative or POSIX bare path token (keeps internal parens & `%` intact so `real.md)ghost` / `README.md%20copy` are never truncated)
+        cleaned = _LINE_FRAG_RE.sub("", tok)
+        if _HAS_EXT_RE.search(cleaned) or ("/" in cleaned and ("%" in cleaned or _ANY_FILE_EXT_RE.search(cleaned))):
+            if not cleaned.startswith("//"):
+                extracted.append(urllib.parse.unquote(cleaned) if "%" in cleaned else cleaned)
+    return extracted
+
+
+def _cited_path_exists(path_str, cwd=None):
+    target = path_str if os.path.isabs(path_str) else (os.path.join(cwd, path_str) if cwd else path_str)
+    if os.path.exists(target):
+        return True
+    stripped = _LINE_COLON_RE.sub("", target)
+    if stripped != target and os.path.exists(stripped):
+        return True
+    return False
 
 
 class RuleError(ValueError):
@@ -126,44 +273,46 @@ class Rule:
             return False
         return bool(self.path_pattern or self.content_pattern)
 
-    def match_stop(self, message, cwd=None):
-        """True = message claims completion without verifiable evidence (or cites missing/unresolvable paths).
+    def diagnose_stop(self, message, cwd=None):
+        """Return (matched, diag_code) where diag_code is a closed-set enum (never raw text).
 
         cwd=None: offline static-example check (selftest); cwd="" or str: runtime check where
         missing cwd or any missing cited path blocks unless strong non-path evidence is present.
         """
         if not message or len(message) < self.min_chars:
-            return False
+            return False, ""
         stripped = self.negation.sub(" ", message) if self.negation else message
         if not self.claim.search(stripped):
-            return False
+            return False, ""
         if not self.evidence.search(message):
-            return True
+            return True, DIAG_NO_EVIDENCE
         if self.verify_paths and cwd is not None:
             has_strong = bool(NON_PATH_EVIDENCE_RE.search(message))
-            cited = [p.rstrip(".,;:)]}，。；：）》") for p in CITED_PATH_RE.findall(message)]
+            cited = extract_cited_paths(message)
             if cited:
                 cwd_valid = bool(cwd and os.path.isdir(cwd))
                 if not cwd_valid:
                     # Relative path cannot be grounded without a valid cwd
                     has_rel = any(not os.path.isabs(p) for p in cited)
                     if has_rel and not has_strong:
-                        return True
+                        return True, DIAG_RELATIVE_PATH_NO_CWD
                     # Absolute paths can still be verified directly
-                    abs_missing = [p for p in cited if os.path.isabs(p) and not os.path.exists(p)]
+                    abs_missing = [p for p in cited if os.path.isabs(p) and not _cited_path_exists(p)]
                     if abs_missing and not has_strong:
-                        return True
+                        return True, DIAG_MISSING_ABS_PATH_NO_CWD
                 else:
-                    missing = [
-                        p for p in cited
-                        if not os.path.exists(p if os.path.isabs(p) else os.path.join(cwd, p))
-                    ]
+                    missing = [p for p in cited if not _cited_path_exists(p, cwd=cwd)]
                     # In a valid workspace, citing ANY nonexistent path blocks (prevents real+fake whitewashing)
                     if missing:
-                        return True
+                        return True, DIAG_MISSING_CITED_PATH
             elif not has_strong:
-                return True
-        return False
+                return True, DIAG_NO_STRONG_NON_PATH_EVIDENCE
+        return False, ""
+
+    def match_stop(self, message, cwd=None):
+        """True = message claims completion without verifiable evidence (or cites missing/unresolvable paths)."""
+        matched, _ = self.diagnose_stop(message, cwd=cwd)
+        return matched
 
     def matches(self, sample):
         if self.kind == "command":

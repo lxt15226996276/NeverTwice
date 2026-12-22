@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -18,6 +19,37 @@ from .adapters import Decision
 
 STOP_COOLDOWN_SEC = 600  # never block the same session's stop twice within this window
 SAFE_MODE_TRUTHY = {"1", "true", "yes", "on"}
+_SAFE_META_RE = re.compile(r"^[A-Za-z0-9._/:~-]{1,64}$")
+_SENSITIVE_META_RE = re.compile(r"(?:secret|token|apikey|api_key|password|passwd|bearer|gh[pousr]_|github_pat_|sk-|akia|aiza)", re.I)
+_HASHED_SESSION_RE = re.compile(r"^s_[0-9a-f]{12}$")
+_OPAQUE_ALNUM_SEG_RE = re.compile(r"[A-Za-z0-9]{16,}")
+_UPPER_MARKER_RE = re.compile(r"^[A-Z0-9_]{12,}$")
+
+
+def hash_session_id(raw):
+    """Irreversibly hash any session identifier for ledger/cooldown storage (idempotent on s_<12-hex>)."""
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    if _HASHED_SESSION_RE.match(val):
+        return val
+    return "s_" + hashlib.sha1(val.encode("utf-8")).hexdigest()[:12]
+
+
+def sanitize_meta_field(raw):
+    """Sanitize model metadata: preserve hyphen/slash-delimited model slugs; hash opaque >=16-alnum tokens or markers."""
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    if (
+        _SAFE_META_RE.match(val)
+        and not _SENSITIVE_META_RE.search(val)
+        and not _OPAQUE_ALNUM_SEG_RE.search(val)
+        and not _UPPER_MARKER_RE.match(val)
+        and val.count("_") < 2
+    ):
+        return val
+    return "redacted_" + hashlib.sha1(val.encode("utf-8")).hexdigest()[:12]
 
 
 def is_safe_mode():
@@ -56,9 +88,13 @@ def _sample_of(ev):
 
 def evaluate(rules, ev, lang="auto"):
     hits = []
+    diag_codes = {}
     if ev.event == "PreToolUse":
         if ev.command:
-            hits += [r for r in rules if r.kind == "command" and r.applies_to(ev.client) and r.match_command(ev.command)]
+            for r in rules:
+                if r.kind == "command" and r.applies_to(ev.client) and r.match_command(ev.command):
+                    hits.append(r)
+                    diag_codes[r.id] = rules_mod.DIAG_COMMAND_MATCH
         cwd_clean = ev.cwd.rstrip("/\\")
         raw_pairs = list(getattr(ev, "file_writes", None) or [])
         if not raw_pairs:
@@ -84,9 +120,15 @@ def evaluate(rules, ev, lang="auto"):
                 if r.kind == "file_write" and r.applies_to(ev.client) and r.id not in seen_ids:
                     if any(r.match_file_write(ep, eb) for ep, eb in eff_pairs):
                         hits.append(r)
+                        diag_codes[r.id] = rules_mod.DIAG_FILE_WRITE_MATCH
                         seen_ids.add(r.id)
     elif ev.event == "Stop" and ev.final_text and not ev.continuation:
-        hits = [r for r in rules if r.kind == "stop" and r.applies_to(ev.client) and r.match_stop(ev.final_text, ev.cwd)]
+        for r in rules:
+            if r.kind == "stop" and r.applies_to(ev.client):
+                matched, code = r.diagnose_stop(ev.final_text, ev.cwd)
+                if matched:
+                    hits.append(r)
+                    diag_codes[r.id] = code
     if not hits:
         return Decision(), hits
     sample = _sample_of(ev)
@@ -109,8 +151,8 @@ def evaluate(rules, ev, lang="auto"):
             reasons.append("Do not rephrase to bypass this rule; explain to the user and get explicit approval if required.")
         else:
             reasons.append("不要换写法绕过这条规则；确需执行，请先向用户说明并取得明确授权。")
-        return Decision("deny" if ev.event == "PreToolUse" else "block", reasons, ids), hits
-    return Decision("warn", reasons, ids), hits
+        return Decision("deny" if ev.event == "PreToolUse" else "block", reasons, ids, diag_codes), hits
+    return Decision("warn", reasons, ids, diag_codes), hits
 
 
 class Ledger:
@@ -123,13 +165,16 @@ class Ledger:
     def _ensure(self):
         os.makedirs(self.dir, exist_ok=True)
 
-    def record(self, ev, rule, action, workspace):
+    def record(self, ev, rule, action, workspace, diag_code=""):
         self._ensure()
         sample = _sample_of(ev)
-        # W11: Never persist raw command/file fragments to hits.jsonl (prevents secret/PII leaks in ledger).
+        # W11 + Wave A: Never persist raw command/file fragments or sensitive session/model metadata to hits.jsonl.
+        safe_diag = rules_mod.sanitize_diag_code(diag_code)
         row = {"ts": datetime.datetime.now().isoformat(timespec="seconds"), "client": ev.client, "event": ev.event,
-               "model": ev.model, "workspace": workspace, "rule": rule.id, "action": action, "session": ev.session,
-               "sample_sha1": hashlib.sha1(sample.encode("utf-8")).hexdigest()[:12], "sample_len": len(sample)}
+               "model": sanitize_meta_field(ev.model), "workspace": workspace, "rule": rule.id, "action": action,
+               "session": hash_session_id(ev.session),
+               "sample_sha1": hashlib.sha1(sample.encode("utf-8")).hexdigest()[:12], "sample_len": len(sample),
+               "diag_code": safe_diag}
         with io.open(self.hits, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
@@ -142,28 +187,57 @@ class Ledger:
             pass
 
     @staticmethod
-    def _stop_key(session, rule_id="", fingerprint=""):
+    def _opaque_key(prefix, raw):
+        return f"{prefix}_" + hashlib.sha1(str(raw).encode("utf-8")).hexdigest()[:24]
+
+    @classmethod
+    def _stop_key(cls, session, rule_id="", fingerprint=""):
+        return cls._opaque_key("k", f"{session}\x00{rule_id}\x00{fingerprint}")
+
+    @classmethod
+    def _legacy_stop_keys(cls, session, rule_id="", fingerprint=""):
+        cands = []
         if rule_id and fingerprint:
-            return f"{session}::{rule_id}::{fingerprint}"
+            cands.append(f"{session}::{rule_id}::{fingerprint}")
         if fingerprint:
-            return f"{session}::{fingerprint}"
-        return session
+            cands.append(f"{session}::{fingerprint}")
+        if session:
+            cands.append(str(session))
+        return [cls._opaque_key("legacy", c) for c in cands]
+
+    @classmethod
+    def _normalize_stop_state(cls, raw_state):
+        """Migrate every non-opaque legacy key into a flat opaque digest so zero raw bytes ever survive."""
+        migrated = {}
+        if not isinstance(raw_state, dict):
+            return migrated
+        for k, ts in raw_state.items():
+            if not isinstance(ts, (int, float)):
+                continue
+            ks = str(k)
+            nk = ks if re.match(r"^(?:k|legacy)_[0-9a-f]{24}$", ks) else cls._opaque_key("legacy", ks)
+            prev = migrated.get(nk)
+            if prev is None or ts > prev:
+                migrated[nk] = ts
+        return migrated
 
     def stop_recently_blocked(self, session, rule_id="", fingerprint=""):
         try:
             with open(self.stop_state, encoding="utf-8") as f:
-                state = json.load(f)
+                state = self._normalize_stop_state(json.load(f))
         except Exception:
             return False
-        key = self._stop_key(session, rule_id=rule_id, fingerprint=fingerprint)
-        ts = state.get(key, 0)
-        return time.time() - ts < STOP_COOLDOWN_SEC
+        now = time.time()
+        keys = [self._stop_key(session, rule_id=rule_id, fingerprint=fingerprint)] + self._legacy_stop_keys(
+            session, rule_id=rule_id, fingerprint=fingerprint
+        )
+        return any(now - state.get(k, 0) < STOP_COOLDOWN_SEC for k in keys)
 
     def mark_stop_blocked(self, session, rule_id="", fingerprint=""):
         self._ensure()
         try:
             with open(self.stop_state, encoding="utf-8") as f:
-                state = json.load(f)
+                state = self._normalize_stop_state(json.load(f))
         except Exception:
             state = {}
         now = time.time()
@@ -216,7 +290,8 @@ def run_hook(client, event, raw, cfg, rules=None):
     ws = cfg.workspace_of(ev.cwd)
     for r in hits:
         try:
-            ledger.record(ev, r, d.kind if r.action in ("deny", "block") else "warn", ws)
+            ledger.record(ev, r, d.kind if r.action in ("deny", "block") else "warn", ws,
+                          diag_code=d.diag_codes.get(r.id, ""))
         except Exception as le:
             ledger.error(f"ledger-record {type(le).__name__}: {le}")
     if d.kind == "block" and ev.session:

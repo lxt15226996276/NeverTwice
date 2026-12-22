@@ -77,9 +77,11 @@ def main(argv=None):
     c.add_argument("--lang", default=None, choices=["auto", "zh", "en"])
     c.add_argument("--config")
 
-    r = sub.add_parser("report", help="summarize the hit ledger (rule x model x workspace)")
+    r = sub.add_parser("report", help="summarize the hit ledger + hook errors (rule x model x workspace + triage signals)")
     r.add_argument("--config")
     r.add_argument("--days", type=int, default=7)
+    r.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    r.add_argument("--strict", action="store_true", help="exit 1 if any read-only triage signals are present")
 
     au = sub.add_parser("audit-ttl", help="audit rule genealogy, TTL expiration, regex latency, and de-scaffolding candidates")
     au.add_argument("--config")
@@ -181,7 +183,7 @@ def main(argv=None):
         return 0
     if a.cmd == "report":
         from . import report
-        return report.run(config_mod.load(a.config), a.days)
+        return report.run(config_mod.load(a.config), a.days, as_json=a.json, strict=a.strict)
     if a.cmd == "audit-ttl":
         from . import audit_ttl
         return audit_ttl.run(

@@ -270,6 +270,7 @@ class Decision:
     kind: str = "none"         # none | deny | warn | block
     reasons: list = field(default_factory=list)
     rule_ids: list = field(default_factory=list)
+    diag_codes: dict = field(default_factory=dict)
 
     @property
     def blocked(self):

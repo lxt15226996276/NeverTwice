@@ -37,4 +37,5 @@ negatives = [
   "监控已挂好（完成/失败都会立刻报我），等你重新构建后我自动接手验证。",
   "Gravity Scale 是刚体上的属性，通过它可以调节物体受重力影响的倍率。",
   "全部完成。已推送 31833d58d..b17a3ac31，本地和远端同步。",
+  "已修复，见 [说明](file:///src/app/main.ts)、[测试](file:///tests/test_app.py)（exit code 0）。",
 ]
