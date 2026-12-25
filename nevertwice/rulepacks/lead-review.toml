@@ -1,0 +1,20 @@
+# Optional advisory pack; never enabled for existing sessions by default.
+[[rule]]
+id = "LEAD-RECIPIENT-MARKUP"
+kind = "stop"
+title = "派单点名位于代码标记中"
+title_en = "Dispatch recipient appears inside code markup"
+claim = '(?:派单|执行单|assign|dispatch)[^\r\n]{0,120}\x60+@[^ \r\n\x60]+\x60+'
+evidence = '\A\z'
+min_chars = 4
+action = "warn"
+fix = "去掉点名两侧的代码标记，发出后核实实际收件人，不自动重派。"
+fix_en = "Remove the code delimiters and verify the real recipient before retrying."
+source = "Delivery receipt mismatch"
+born_from_case = "COMMS-01"
+target_weakness = "recipient-format"
+last_reviewed = "2026-12-25"
+review_ttl_days = 90
+counterexamples = ['派单 → `@执行岗`', 'dispatch to `@worker`']
+negatives = ['派单 → @执行岗','dispatch to @worker','历史引用','仅交付报告']
+
