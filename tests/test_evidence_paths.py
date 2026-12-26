@@ -298,6 +298,31 @@ class TestReportJsonTriageAndErrorsLog(unittest.TestCase):
                 self.assertEqual(sig["auto_action"], "none")
             self.assertEqual(data["hook_errors"]["timeout_fail_open"], 1)
 
+    def test_bare_file_extension_tokens_do_not_false_positive_missing_path(self):
+        rule = rules_mod.load_files([os.path.join(config_mod.BUILTIN_PACKS, "evidence.toml")])[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts_dir = os.path.join(tmp, "scripts")
+            os.makedirs(scripts_dir, exist_ok=True)
+            real_mjs = os.path.join(scripts_dir, "guard.mjs")
+            with open(real_mjs, "w", encoding="utf-8") as f:
+                f.write("export const ok = true;\n")
+
+            # Discussing bare extensions like `.unity` and `.json` alongside a real `.mjs` artifact must NOT block
+            msg_ok = (
+                f"已完成脚本升级，见 [guard.mjs](file:///{real_mjs.replace(os.sep, '/')})，"
+                "支持检查 `.unity` 场景与 `.json` 配置（exit=0）。"
+            )
+            matched, diag = rule.diagnose_stop(msg_ok, cwd=tmp)
+            self.assertFalse(matched, f"unexpected block diag={diag}")
+
+            # Citing an actual nonexistent filename `ghost.unity` alongside a real `.mjs` MUST still block
+            msg_bad = (
+                f"已完成脚本升级，见 [guard.mjs](file:///{real_mjs.replace(os.sep, '/')}) 与 scenes/ghost.unity（exit=0）。"
+            )
+            matched_bad, diag_bad = rule.diagnose_stop(msg_bad, cwd=tmp)
+            self.assertTrue(matched_bad)
+            self.assertEqual(diag_bad, rules_mod.DIAG_MISSING_CITED_PATH)
+
 
 if __name__ == "__main__":
     unittest.main()

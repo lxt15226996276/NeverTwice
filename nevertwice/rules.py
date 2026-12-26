@@ -60,7 +60,8 @@ NON_PATH_EVIDENCE_RE = re.compile(
     r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b",
     re.I,
 )
-_EXT = r"(?:py|cs|md|json|jsonl|log|png|jpg|txt|toml|ya?ml|ts|tsx|js|jsx|html|css|unity|prefab|go|rs|java|cpp|h)"
+_EXT = r"(?:py|cs|md|json|jsonl|log|png|jpg|txt|toml|ya?ml|ts|tsx|mjs|cjs|js|jsx|vbs|ps1|sh|bat|html|css|unity|prefab|go|rs|java|cpp|h)"
+_BARE_EXT_RE = re.compile(rf"^\.{_EXT}$", re.I)
 _CJK_PUNCT = r"、，。；：！？（）【】《》“”‘’"
 _TOKEN_SPLIT_RE = re.compile(rf"[\s`'\"<>|*?\[\]{{}},;{_CJK_PUNCT}]+")
 _LINE_FRAG_RE = re.compile(r"#L\d+(?:-L?\d+)?$", re.I)
@@ -110,6 +111,8 @@ def _decode_link_target(raw_target):
         return urllib.parse.unquote(body)
     body = _LINE_FRAG_RE.sub("", t)
     decoded = urllib.parse.unquote(body)
+    if _BARE_EXT_RE.match(decoded):
+        return None
     if _WIN_DRIVE_RE.match(decoded) or decoded.startswith(("/", "./", "../")) or "/" in decoded or _HAS_EXT_RE.search(decoded) or _ANY_FILE_EXT_RE.search(decoded):
         return decoded
     return None
@@ -172,9 +175,13 @@ def extract_cited_paths(message):
             continue
         # Relative or POSIX bare path token (keeps internal parens & `%` intact so `real.md)ghost` / `README.md%20copy` are never truncated)
         cleaned = _LINE_FRAG_RE.sub("", tok)
+        unquoted = urllib.parse.unquote(cleaned) if "%" in cleaned else cleaned
+        if _BARE_EXT_RE.match(unquoted):
+            # Bare format extension tokens like `.unity`, `.json`, `.md` in prose are format names, not hidden dotfiles
+            continue
         if _HAS_EXT_RE.search(cleaned) or ("/" in cleaned and ("%" in cleaned or _ANY_FILE_EXT_RE.search(cleaned))):
             if not cleaned.startswith("//"):
-                extracted.append(urllib.parse.unquote(cleaned) if "%" in cleaned else cleaned)
+                extracted.append(unquoted)
     return extracted
 
 
