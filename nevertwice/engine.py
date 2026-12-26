@@ -86,6 +86,36 @@ def _sample_of(ev):
     return ev.final_text or ""
 
 
+_TOOL_ACTIVITY_MARKERS = (
+    '"tool_calls"', '"tool_use"', '"function_call"', '"custom_tool_call"',
+    '"CommandExecution"', '"write_file"', '"edit_file"', '"run_command"', '"apply_patch"',
+)
+
+
+def _is_verified_pure_chat_turn(ev):
+    """True ONLY when a real transcript proves the latest turn executed zero tools/commands."""
+    raw = getattr(ev, "raw", None)
+    if not isinstance(raw, dict):
+        return False
+    tp = raw.get("transcript_path") or raw.get("transcriptPath") or ""
+    if not isinstance(tp, str) or not tp.strip() or not os.path.isfile(tp):
+        return False
+    try:
+        size = os.path.getsize(tp)
+        with open(tp, "rb") as fp:
+            if size > 131072:
+                fp.seek(size - 131072)
+                fp.readline()
+            tail = fp.read().decode("utf-8", "replace")
+        last_user_pos = max(tail.rfind('"role":"user"'), tail.rfind('"role": "user"'), tail.rfind('"USER_REQUEST"'))
+        if last_user_pos < 0:
+            return False
+        turn_slice = tail[last_user_pos:]
+        return not any(m in turn_slice for m in _TOOL_ACTIVITY_MARKERS)
+    except Exception:
+        return False
+
+
 def evaluate(rules, ev, lang="auto"):
     hits = []
     diag_codes = {}
@@ -122,7 +152,7 @@ def evaluate(rules, ev, lang="auto"):
                         hits.append(r)
                         diag_codes[r.id] = rules_mod.DIAG_FILE_WRITE_MATCH
                         seen_ids.add(r.id)
-    elif ev.event == "Stop" and ev.final_text and not ev.continuation:
+    elif ev.event == "Stop" and ev.final_text and not ev.continuation and not _is_verified_pure_chat_turn(ev):
         for r in rules:
             if r.kind == "stop" and r.applies_to(ev.client):
                 matched, code = r.diagnose_stop(ev.final_text, ev.cwd)

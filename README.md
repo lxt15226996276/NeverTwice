@@ -96,7 +96,7 @@ python ntw.py proxy --listen 127.0.0.1:18787 --upstream https://api.openai.com
 ## 五条设计铁律
 
 1. **进化单位 = 门禁，不是备忘录**：同类错误第二次出现，升级为带正反例的机器规则。
-2. **防模型编造假证据（Grounded Evidence）**：开启 `verify_paths = true` 时，若模型空口声称“已改好 `src/foo.py`”却无退出码/测试计数，且该路径在工作区磁盘上根本不存在，直接揭穿打回。
+2. **防模型编造假证据 + 纯问答零打扰（Grounded Evidence & Dirty-Turn Awareness）**：开启 `verify_paths = true` 时，若模型在工程回合空口声称“已改好 `src/foo.py`”却无退出码/测试计数，且该路径在工作区磁盘上不存在，直接揭穿打回；当客户端传入真实会话转录且核实本轮未调用任何写文件/终端工具（纯问答聊天）时则静默免拦，日常沟通零摩擦。
 3. **每条规则自带反证 + 变异测试**：缺 `counterexamples` / `negatives` 直接拒绝加载；`selftest` 会故意破坏正则验证反例确实敏感。
 4. **绝不越权、故障即放行（Fail-Open）**：未命中或内部异常时严格返回对应客户端的中立输出，永不卡死会话、永不绕过客户端自有沙箱。
 5. **零个人信息与零依赖**：纯 Python 标准库实现；`ntw probe` 自动脱敏所有字符串值，只录 JSON 骨架。
@@ -118,5 +118,5 @@ AI 在不同技术栈（Python、React/Next.js、Rust、Docker、SQL、Unity、�
 
 ## 相关项目与许可证
 
-- 姊妹项目：[AiAgentWorkflow](https://github.com/lxt15226996276/AiAgentWorkflow)（多客户端协作开发工作流框架）。
+- 姊妹项目：[AiAgentWorkflow](https://github.com/lxt15226996276/AiAgentWorkflow)（多客户端协作开发工作流框架） · [kit-ai-mech-coach](https://github.com/lxt15226996276/kit-ai-mech-coach)（零母仓可拔插现场 AI 机制导师插件包）。
 - 许可证：[MIT](LICENSE)
